@@ -387,10 +387,10 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 |---|---|---|
 | 501–504 | What drift is, how it appears, `kubectl edit`, detecting it? | ✅ `drift REL` (exit code 2 on drift) |
 | 505 | Source of truth: manifest or live object? | ➖ Helm treats the stored manifest as desired state |
-| 506–507 | Admission mutations and defaulted fields as diff noise? | ✅ `drift` ignores live-only fields and defaults |
-| 508 | HPA-managed replicas? | 🔧 #52 |
+| 506–507 | Admission mutations and defaulted fields as diff noise? | ✅ `drift` ignores live-only fields and defaults; injected annotations: `drift REL --ignore '*:/metadata/annotations/sidecar.istio.io~1status'` |
+| 508 | HPA-managed replicas? | ✅ `drift REL` (automatic: `spec.replicas` of a Deployment or StatefulSet targeted by an HPA is ignored); `--ignore 'Deployment:/spec/replicas'` for other cases |
 | 509–511 | GitOps drift detection; Flux correction; when auto-correction is dangerous? | ➖ controller behavior; `drift` shows the edits a correction would revert |
-| 512 | Exclude fields from drift detection? | 🔧 #52 |
+| 512 | Exclude fields from drift detection? | ✅ `drift REL --ignore 'KIND:/json/pointer'` (repeatable, `*` for any kind) |
 
 ## 31. Flux HelmRelease
 

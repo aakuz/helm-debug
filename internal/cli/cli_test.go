@@ -178,6 +178,7 @@ func (c *cluster) clients(namespace string) *Clients {
 	}
 	listKinds[schema.GroupVersionResource{Version: "v1", Resource: "pods"}] = "PodList"
 	listKinds[schema.GroupVersionResource{Version: "v1", Resource: "events"}] = "EventList"
+	listKinds[schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}] = "HorizontalPodAutoscalerList"
 	metaClient := metadatafake.NewSimpleMetadataClient(scheme, metas...)
 	disc := &discoveryfake.FakeDiscovery{Fake: &clienttesting.Fake{Resources: resources}}
 	if c.serverVersion != "" {

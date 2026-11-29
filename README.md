@@ -244,6 +244,46 @@ after the table, with a header saying that the live value differs from the relea
 Exit code is 0 when in sync, 2 for drift, and 1 for lookup or manifest errors (including unknown
 kinds). An execution error takes precedence over drift when both occur.
 
+`--ignore KIND:POINTER` skips a field on both the declared and the live object, so it never counts as
+drift. It is repeatable; `KIND` must match the object's kind exactly (case-sensitive), `*` matches any
+kind, and `POINTER` is an RFC 6901 JSON pointer that starts with `/` (`~1` is `/`, `~0` is `~`). Quote
+the value in the shell, because of `*`. A numeric list index removes the element at that position on each side, so when the declared and live lists differ in order or length (for example an injected sidecar container) it can skip different elements; prefer pointers to map keys. An invalid value fails before any cluster call. Ignored fields
+never appear in the changed fields, the diff, the `Immutable fields` block or `--values`.
+
+```console
+$ helm-debug drift web -n prod --ignore 'Deployment:/spec/replicas' --ignore '*:/metadata/annotations/sidecar.istio.io~1status'
+Release prod/web revision 4
+
+KIND        NAMESPACE  NAME  STATUS   CHANGED FIELDS
+Deployment  prod       web   drifted  /spec/template/spec/image
+
+Ignored fields:
+  Deployment prod/web /spec/replicas (--ignore)
+  Deployment prod/web /metadata/annotations/sidecar.istio.io~1status (--ignore)
+```
+
+Replicas of a Deployment or StatefulSet targeted by a HorizontalPodAutoscaler are ignored
+automatically: `drift` lists the HPAs in each namespace of those workloads (`autoscaling/v2`) and
+matches `scaleTargetRef` by kind and name. The HPA owns `spec.replicas`, so a mismatch is not drift:
+
+```console
+$ helm-debug drift web -n prod
+Release prod/web revision 4
+
+KIND        NAMESPACE  NAME  STATUS     CHANGED FIELDS
+Deployment  prod       web   in-sync
+
+Ignored fields:
+  Deployment prod/web /spec/replicas (managed by HPA web)
+```
+
+If the HPA list is forbidden or fails, `drift` still runs with no automatic ignore, the exit code is
+unchanged, and a warning is printed (`warning: cannot list HorizontalPodAutoscalers in prod: ...;
+spec.replicas of scaled workloads is compared`). Listing HPAs needs `list` on
+`horizontalpodautoscalers` in `autoscaling`. A row lists a rule only when its pointer exists on the
+declared or the live object. With `-o json` or `-o yaml`, each row carries an `ignored` list of
+`path` and `reason`, and the result carries top-level `warnings`.
+
 ### crds
 
 ```console
@@ -911,7 +951,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | Command | Needs |
 |---|---|
 | `resources` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on every declared object, `list` on deployments.apps in all namespaces (optional, to check finalizer controllers) |
-| `drift` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on every declared object |
+| `drift` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on every declared object, `list` on horizontalpodautoscalers (autoscaling/v2) for HPA-managed replicas |
 | `crds` | `list` on secrets (or configmaps) in the release namespace, `get` on the CustomResourceDefinitions |
 | `diff` | `list` on secrets (or configmaps) in the release namespace |
 | `history` | `list` on secrets (or configmaps) in the release namespace; the timeline (no release name) needs `list` + `get` there, or cluster-wide with `-A` |
