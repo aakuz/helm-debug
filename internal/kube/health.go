@@ -30,3 +30,13 @@ func (c *Cluster) ListWarningEvents(ctx context.Context, namespace string) ([]un
 	}
 	return l.Items, nil
 }
+
+// ListObjectEvents lists the events of every type about one object. The selector is evaluated by the API server.
+func (c *Cluster) ListObjectEvents(ctx context.Context, namespace, kind, name string) ([]unstructured.Unstructured, error) {
+	sel := "involvedObject.kind=" + kind + ",involvedObject.name=" + name
+	l, err := c.Dynamic.Resource(eventsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{FieldSelector: sel})
+	if err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
