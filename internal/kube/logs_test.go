@@ -55,8 +55,8 @@ func TestPodLogReaderTail(t *testing.T) {
 			case tt.want != nil && (opts.TailLines == nil || *opts.TailLines != *tt.want):
 				t.Errorf("TailLines = %v, want %d", opts.TailLines, *tt.want)
 			}
-			if opts.LimitBytes == nil || *opts.LimitBytes != maxLogBytes {
-				t.Errorf("LimitBytes = %v, want %d (the cap stays)", opts.LimitBytes, maxLogBytes)
+			if opts.LimitBytes == nil || *opts.LimitBytes != MaxLogBytes {
+				t.Errorf("LimitBytes = %v, want %d (the cap stays)", opts.LimitBytes, MaxLogBytes)
 			}
 			if opts.Container != "main" {
 				t.Errorf("Container = %q", opts.Container)

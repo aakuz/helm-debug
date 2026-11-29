@@ -22,6 +22,15 @@ func (c *Cluster) ListPods(ctx context.Context, namespace, selector string) ([]u
 	return l.Items, nil
 }
 
+// ListJobs lists the Jobs of a namespace.
+func (c *Cluster) ListJobs(ctx context.Context, namespace string) ([]unstructured.Unstructured, error) {
+	l, err := c.Dynamic.Resource(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
 // ListWarningEvents lists the Warning events in a namespace.
 func (c *Cluster) ListWarningEvents(ctx context.Context, namespace string) ([]unstructured.Unstructured, error) {
 	l, err := c.Dynamic.Resource(eventsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{FieldSelector: "type=Warning"})

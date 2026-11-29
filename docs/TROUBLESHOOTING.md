@@ -362,7 +362,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 479–481 | What is in a release Secret; one Secret per revision; growth? | ✅ `audit` (revision counts and sizes) |
 | 482 | `--history-max`? | ✅ `audit --max-revisions` flags releases that need it |
 | 483–484 | Deleting old revision Secrets; restoring history? | 🟡 `history` shows what remains; backup: `snapshot REL --archive` |
-| 485 | Backup before an emergency change? | ✅ `snapshot REL --archive` (records, history, values, manifests, pods and logs); restore the records with `kubectl apply -f records/` |
+| 485 | Backup before an emergency change? | ✅ `snapshot REL --archive` (records, history, values, manifests, pods and logs); restore the records with `kubectl create -f records/` |
 | 486 | Storage other than Secrets? | ✅ `--storage configmap` (SQL driver is not supported) |
 | 487 | How does corrupted metadata show up? | ✅ decode errors in `history`/`list`; label/key mismatches: `storage REL` |
 
@@ -479,5 +479,5 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 617 | Install hangs only with `--wait`? | 🟡 the blocker is readiness, not the API: `health` (WAITING FOR line) |
 | 618 | `--atomic` removes the failed release: how to keep evidence? | 🟡 `snapshot REL --archive` needs the release to exist: `--atomic` has already removed a failed first install, so take the snapshot before the upgrade, or run the upgrade without `--atomic` |
 | 619 | Post-mortem without CI logs? | ✅ `history` (reasons), `diff`, `drift`; a timeline of all releases, newest first: `history -A --since 24h`; the evidence of one release: `snapshot REL --archive` |
-| 620 | What to save automatically on a failed deployment? | ✅ `helm upgrade ... \|\| helm-debug snapshot REL --archive snapshot.tgz` (see [snapshot](../README.md#snapshot)) |
+| 620 | What to save automatically on a failed deployment? | ✅ `helm upgrade ... \|\| { helm-debug snapshot REL --archive snapshot.tgz; exit 1; }` (`exit 1` keeps the job red, since `snapshot` exits 0; see [snapshot](../README.md#snapshot)) |
 | 621 | What changed during an incident, which rollout introduced a bug, which releases failed across the cluster? | ✅ `history -A --since 2h` (timeline, newest first), `history -A --status failed` |

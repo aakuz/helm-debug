@@ -26,3 +26,6 @@ after the full output has been printed.
 - Suggested commands are only hints. They may need adjusting, for example when `--overwrite` is
   not appropriate for the situation.
 - Adding any mutating behavior later would require a new ADR that supersedes this one.
+- 2026-11-30: `snapshot` makes one SelfSubjectReview create. It persists nothing and only reports the caller's
+  identity. It is optional: if the server refuses it, the user is left out of `meta.json`, so the read-only
+  guarantee holds.

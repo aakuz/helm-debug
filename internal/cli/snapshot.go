@@ -95,10 +95,12 @@ func newSnapshotCommand(o *Options) *cobra.Command {
 		Use:   "snapshot RELEASE",
 		Short: "Collect the state of a release into a directory or archive to attach to a ticket",
 		Long: `Collect what is needed to debug a release later or elsewhere: the release records (re-creatable with
-kubectl apply -f records/), history, values (user-supplied and computed), manifests with hooks, live
+kubectl create -f records/), history, values (user-supplied and computed), manifests with hooks, live
 resources, drift, health, hooks, Flux and Argo CD status, Warning events of the release namespaces, the
-pods of the release with their events, and the whole logs of their started containers (including the
-previous run of restarted ones). meta.json records the time, versions, cluster, the user the snapshot was
+pods of the release (including the pods of the Jobs of its CronJobs) with their events, and the whole logs
+of their started containers (including the previous run of restarted ones). A log cut off at 1 MiB ends
+with a "[helm-debug: log truncated at 1 MiB ...]" line. Flux and Argo CD are looked up by the RELEASE name
+in the release namespace. meta.json records the time, versions, cluster, the user the snapshot was
 taken as, and the status of every part. A part that fails gets a <part>.error.txt and the rest continues;
 the exit code is 0 once the snapshot is written.
 
@@ -112,10 +114,10 @@ warning is printed to stderr.
 The default destination is ./RELEASE-snapshot-<UTC time>. --output-dir needs a missing or empty directory;
 --archive FILE writes a .tgz that must not exist yet and nothing else. -o json|yaml prints meta.json.
 
-Permissions: those of the included commands, plus get on the release records, list on events and
-pods/log.`,
+Permissions: those of the included commands, plus list on the release records (they are listed by label),
+list on events and jobs, and pods/log.`,
 		Example: `  helm-debug snapshot api -n prod
-  helm upgrade ... || helm-debug snapshot api --archive snapshot.tgz`,
+  helm upgrade ... || { helm-debug snapshot api --archive snapshot.tgz; exit 1; }`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if outputDir != "" && archive != "" {
@@ -210,6 +212,10 @@ func writeDir(dir string, files map[string][]byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// MkdirAll leaves the mode of an existing directory alone, and the snapshot holds secrets.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
 	for _, p := range sortedPaths(files) {
 		full := filepath.Join(dir, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
@@ -264,8 +270,6 @@ func (s *snapshot) collect(cmd *cobra.Command, o *Options, c *Clients, rel *rspb
 	ctx := cmd.Context()
 	s.part("records", func() error { return s.records(ctx, c, rel.Name) })
 
-	// The child commands reset the global slog default to their own (discarded) stderr.
-	defer slog.SetDefault(slog.Default())
 	cmds := []struct {
 		file string
 		args []string
@@ -287,7 +291,7 @@ func (s *snapshot) collect(cmd *cobra.Command, o *Options, c *Clients, rel *rspb
 			out, err := runChild(ctx, o, c, sc.file, sc.args)
 			if err != nil {
 				// Flux and Argo CD commands fail when the tool is not in use for this release, which is not a fault.
-				if (part == "flux" || part == "argo") && (strings.Contains(err.Error(), "is not installed in the cluster") || strings.Contains(err.Error(), "not found")) {
+				if (part == "flux" || part == "argo") && toolNotInUse(part, err.Error()) {
 					return skipReason(err.Error())
 				}
 				return err
@@ -308,9 +312,22 @@ func (s *snapshot) collect(cmd *cobra.Command, o *Options, c *Clients, rel *rspb
 	s.part("logs", func() error { return s.logs(ctx, c, pods) })
 }
 
+// toolNotInUse matches only the messages the flux and argo commands give for a missing CRD or a missing
+// object, so that any other failure (an API error that merely mentions "not found") stays an error.
+func toolNotInUse(part, msg string) bool {
+	if part == "flux" {
+		return (strings.HasPrefix(msg, "the HelmRelease CRD (") && strings.HasSuffix(msg, ") is not installed in the cluster")) ||
+			(strings.HasPrefix(msg, "helmrelease ") && strings.HasSuffix(msg, " not found"))
+	}
+	return msg == "the Application CRD (argoproj.io) is not installed in the cluster" ||
+		(strings.HasPrefix(msg, "application ") && strings.HasSuffix(msg, " not found"))
+}
+
 // runChild runs an existing command in-process on the same clients and returns its output. ErrProblems is
 // not a failure: the command found something to report, and that is the valuable output.
 func runChild(ctx context.Context, o *Options, c *Clients, file string, args []string) ([]byte, error) {
+	// The child root command resets the global slog default to its own (discarded) stderr.
+	defer slog.SetDefault(slog.Default())
 	child := *o
 	var out bytes.Buffer
 	child.Out, child.ErrOut = &out, io.Discard
@@ -328,7 +345,7 @@ func runChild(ctx context.Context, o *Options, c *Clients, file string, args []s
 	return out.Bytes(), nil
 }
 
-// records writes the release record objects so that kubectl apply -f can re-create them.
+// records writes the release record objects so that kubectl create -f can re-create them.
 func (s *snapshot) records(ctx context.Context, c *Clients, release string) error {
 	opts := metav1.ListOptions{LabelSelector: "owner=helm,name=" + release}
 	var objs []runtime.Object
@@ -424,13 +441,23 @@ func (s *snapshot) pods(cmd *cobra.Command, c *Clients, rel *rspb.Release, objs 
 	found := map[string]corev1.Pod{}
 	var errs []error
 	for _, obj := range objs {
-		gvr, ok := workloadKinds[kindKey{obj.APIVersion, obj.Kind}]
-		if !ok {
-			continue
-		}
 		ns := obj.Namespace
 		if ns == "" {
 			ns = rel.Namespace
+		}
+		if obj.APIVersion == "batch/v1" && obj.Kind == "CronJob" {
+			items, err := s.cronJobPods(cmd, c, ns, obj.Name)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("CronJob %s/%s: %w", ns, obj.Name, err))
+			}
+			for _, p := range items {
+				found[p.Namespace+"/"+p.Name] = p
+			}
+			continue
+		}
+		gvr, ok := workloadKinds[kindKey{obj.APIVersion, obj.Kind}]
+		if !ok {
+			continue
 		}
 		live := c.Cluster.Get(ctx, kube.Resolved{GVR: gvr, Kind: obj.Kind, Namespaced: true}, ns, obj.Name)
 		switch live.Status {
@@ -499,6 +526,46 @@ func (s *snapshot) pods(cmd *cobra.Command, c *Clients, rel *rspb.Release, objs 
 	return pods, errors.Join(errs...)
 }
 
+// cronJobPods returns the pods of the Jobs a CronJob has created, found by their owner reference.
+func (s *snapshot) cronJobPods(cmd *cobra.Command, c *Clients, ns, name string) ([]corev1.Pod, error) {
+	jobs, err := c.Cluster.ListJobs(cmd.Context(), ns)
+	if err != nil {
+		return nil, fmt.Errorf("listing jobs: %w", err)
+	}
+	var pods []corev1.Pod
+	var errs []error
+	for _, j := range jobs {
+		owned := false
+		for _, ref := range j.GetOwnerReferences() {
+			if ref.Kind == "CronJob" && ref.Name == name {
+				owned = true
+			}
+		}
+		if !owned {
+			continue
+		}
+		m, ok, _ := unstructured.NestedMap(j.Object, "spec", "selector")
+		if !ok {
+			continue
+		}
+		var sel metav1.LabelSelector
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, &sel); err != nil {
+			errs = append(errs, fmt.Errorf("job %s/%s: %w", ns, j.GetName(), err))
+			continue
+		}
+		items, err := selectorPods(cmd, c, ns, &sel)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("job %s/%s: %w", ns, j.GetName(), err))
+			continue
+		}
+		pods = append(pods, items...)
+	}
+	return pods, errors.Join(errs...)
+}
+
+// truncatedLogMarker ends a log that hit the read limit.
+const truncatedLogMarker = "[helm-debug: log truncated at 1 MiB; the end of the log is missing]"
+
 // logs writes the whole log of every container that has started, and of the previous run when it restarted.
 func (s *snapshot) logs(ctx context.Context, c *Clients, pods []corev1.Pod) error {
 	if c.Logs == nil {
@@ -516,7 +583,14 @@ func (s *snapshot) logs(ctx context.Context, c *Clients, pods []corev1.Pod) erro
 			errs = append(errs, fmt.Errorf("%s: %w", strings.TrimPrefix(path, "logs/"), err))
 			return
 		}
-		s.files[path+".log"] = []byte(stripUnsafe(text))
+		content := stripUnsafe(text)
+		if len(text) >= kube.MaxLogBytes {
+			if !strings.HasSuffix(content, "\n") {
+				content += "\n"
+			}
+			content += truncatedLogMarker + "\n"
+		}
+		s.files[path+".log"] = []byte(content)
 	}
 	for _, p := range pods {
 		statuses := append(append([]corev1.ContainerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...)

@@ -80,12 +80,18 @@ var longLine = strings.Repeat("x", maxLogLine+100)
 //   - other-1: a pod of another app, not part of the release.
 func snapCluster(t *testing.T) *cluster {
 	t.Helper()
+	return snapClusterWith(t, snapManifest)
+}
+
+// snapClusterWith is snapCluster with the given release manifest.
+func snapClusterWith(t *testing.T, manifest string) *cluster {
+	t.Helper()
 	c := newCluster(t)
 	c.extraKinds = append(c.extraKinds, podKind)
 	c.serverVersion = "v1.31.0"
 	for v, st := range map[int]common.Status{1: common.StatusSuperseded, 2: common.StatusDeployed} {
 		rel := &rspb.Release{
-			Name: "api", Namespace: "prod", Version: v, Manifest: snapManifest, Hooks: snapHooks,
+			Name: "api", Namespace: "prod", Version: v, Manifest: manifest, Hooks: snapHooks,
 			Config: map[string]any{"replicas": 3},
 			Info:   &rspb.Info{Status: st, LastDeployed: now.Add(-time.Duration(10-v) * time.Hour)},
 			Chart: &chart.Chart{
@@ -1125,6 +1131,185 @@ func TestSnapshotDefaultDir(t *testing.T) {
 		}
 		if entries, _ := os.ReadDir(wd); len(entries) != 0 {
 			t.Errorf("wrote %v", entries)
+		}
+	})
+}
+
+var cronJobKind = kindInfo{schema.GroupVersionKind{Group: "batch", Version: "v1", Kind: "CronJob"}, "cronjobs", true}
+
+// snapCronManifest adds a CronJob to snapManifest; its pods belong to Jobs the CronJob creates, which are not
+// in the manifest.
+const snapCronManifest = snapManifest + `---
+# Source: api/templates/cronjob.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: api-cron
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate: {spec: {template: {spec: {containers: [{name: cron, image: api}]}}}}
+`
+
+// logTruncatedMarker ends a log that hit the 1 MiB read limit.
+const logTruncatedMarker = "[helm-debug: log truncated at 1 MiB; the end of the log is missing]"
+
+func TestSnapshotReviewFindings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("existing empty directory gets mode 0700", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX permissions")
+		}
+		c := snapCluster(t)
+		dir := filepath.Join(t.TempDir(), "snap")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil { // the umask may have narrowed Mkdir
+			t.Fatal(err)
+		}
+		snapshotOK(t, c.clients("prod"), "api", "--output-dir", dir)
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o700 {
+			t.Errorf("directory mode %o, want 700: the snapshot holds secrets", fi.Mode().Perm())
+		}
+	})
+
+	t.Run("pods of cronjob jobs", func(t *testing.T) {
+		t.Parallel()
+		c := snapClusterWith(t, snapCronManifest)
+		c.extraKinds = append(c.extraKinds, cronJobKind)
+		c.yaml(`apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: api-cron
+  namespace: prod
+  annotations: {meta.helm.sh/release-name: api, meta.helm.sh/release-namespace: prod}
+  labels: {app.kubernetes.io/managed-by: Helm}
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate: {spec: {template: {spec: {containers: [{name: cron, image: api}]}}}}
+`)
+		c.yaml(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: api-cron-29000000
+  namespace: prod
+  ownerReferences: [{apiVersion: batch/v1, kind: CronJob, name: api-cron, uid: cron-uid, controller: true}]
+spec:
+  selector: {matchLabels: {job-name: api-cron-29000000}}
+status: {active: 1}
+`)
+		c.yaml(`apiVersion: v1
+kind: Pod
+metadata: {name: api-cron-29000000-abcde, namespace: prod, labels: {job-name: api-cron-29000000}}
+spec:
+  containers: [{name: cron, image: api}]
+status:
+  phase: Running
+  containerStatuses:
+  - {name: cron, ready: true, restartCount: 0, state: {running: {startedAt: "2026-10-18T11:59:00Z"}}}
+`)
+		// A Job of another CronJob, and its pod, are not part of the release.
+		c.yaml(`apiVersion: batch/v1
+kind: Job
+metadata:
+  name: other-cron-29000000
+  namespace: prod
+  ownerReferences: [{apiVersion: batch/v1, kind: CronJob, name: other-cron, uid: other-uid, controller: true}]
+spec:
+  selector: {matchLabels: {job-name: other-cron-29000000}}
+status: {active: 1}
+`)
+		c.yaml(`apiVersion: v1
+kind: Pod
+metadata: {name: other-cron-29000000-fghij, namespace: prod, labels: {job-name: other-cron-29000000}}
+spec:
+  containers: [{name: cron, image: other}]
+status:
+  phase: Running
+  containerStatuses:
+  - {name: cron, ready: true, restartCount: 0, state: {running: {startedAt: "2026-10-18T11:59:00Z"}}}
+`)
+		c.setLog("api-cron-29000000-abcde/cron", "cron run\n")
+		c.setLog("other-cron-29000000-fghij/cron", "other cron run\n")
+
+		dir := filepath.Join(t.TempDir(), "snap")
+		snapshotOK(t, c.clients("prod"), "api", "--output-dir", dir)
+		files := readTree(t, dir)
+		for _, f := range []string{
+			"pods/prod/api-cron-29000000-abcde.json",
+			"pods/prod/api-cron-29000000-abcde.events.json",
+			"logs/prod/api-cron-29000000-abcde/cron.log",
+		} {
+			if _, ok := files[f]; !ok {
+				t.Errorf("%s missing: pods of the CronJob's Jobs belong to the release (files %v)", f, sortedKeys(files))
+			}
+		}
+		if got := string(files["logs/prod/api-cron-29000000-abcde/cron.log"]); got != "cron run\n" {
+			t.Errorf("cron.log = %q, want %q", got, "cron run\n")
+		}
+		for f := range files {
+			if strings.Contains(f, "other-cron") {
+				t.Errorf("%s written: a Job of another CronJob is not part of the release", f)
+			}
+		}
+		if p := parseMeta(t, files).part(t, "pods"); p.Status != "ok" {
+			t.Errorf("part pods = %s (%s), want ok", p.Status, p.Reason)
+		}
+	})
+
+	t.Run("truncated log is marked", func(t *testing.T) {
+		t.Parallel()
+		c := snapCluster(t)
+		line := strings.Repeat("y", 63) + "\n"
+		full := strings.Repeat(line, (1<<20)/len(line))
+		if len(full) != 1<<20 {
+			t.Fatalf("precondition: log is %d bytes, want %d", len(full), 1<<20)
+		}
+		c.setLog("api-aaa/sidecar", full)
+		dir := filepath.Join(t.TempDir(), "snap")
+		snapshotOK(t, c.clients("prod"), "api", "--output-dir", dir)
+		files := readTree(t, dir)
+
+		got := string(files["logs/prod/api-aaa/sidecar.log"])
+		if !strings.HasPrefix(got, full) {
+			t.Fatalf("sidecar.log does not start with the whole log read (%d bytes written)", len(got))
+		}
+		if rest := strings.Trim(got[len(full):], "\n"); rest != logTruncatedMarker {
+			t.Errorf("after the log content got %q, want the marker %q on its own line", rest, logTruncatedMarker)
+		}
+		for _, f := range []string{"logs/prod/api-aaa/main.log", "logs/prod/api-aaa/init.log", "logs/prod/api-migrate-xyz/migrate.log"} {
+			if strings.Contains(string(files[f]), "log truncated") {
+				t.Errorf("%s is shorter than 1 MiB but has the truncation marker", f)
+			}
+		}
+		if got := string(files["logs/prod/api-aaa/init.log"]); got != "init done\n" {
+			t.Errorf("init.log = %q, want it unchanged", got)
+		}
+	})
+
+	t.Run("flux error mentioning not found is not skipped", func(t *testing.T) {
+		t.Parallel()
+		c := snapCluster(t)
+		c.extraKinds = append(c.extraKinds, helmReleaseInfo)
+		cl := c.clients("prod")
+		const msg = "upstream proxy: backend not found"
+		cl.Cluster.Dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("get", "helmreleases", func(clienttesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, apierrors.NewInternalError(errors.New(msg))
+		})
+		dir := filepath.Join(t.TempDir(), "snap")
+		snapshotOK(t, cl, "api", "--output-dir", dir)
+		files := readTree(t, dir)
+		if p := parseMeta(t, files).part(t, "flux"); p.Status != "error" || !strings.Contains(p.Reason, msg) {
+			t.Errorf("part flux = %s (%q), want error with %q: only a missing CRD or HelmRelease is a skip", p.Status, p.Reason, msg)
+		}
+		if !strings.Contains(string(files["flux.error.txt"]), msg) {
+			t.Errorf("flux.error.txt = %q, want the API error", files["flux.error.txt"])
 		}
 	})
 }

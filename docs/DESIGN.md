@@ -323,6 +323,8 @@ stays within the read-only rule (ADR-0003). It is built from the following decis
   "CRD is not installed" and "not found" mean the part does not apply. Recording them as errors would make
   every snapshot of a plain Helm release fail. They are matched on the error texts of `flux status` and
   `argo resources`, so a change to those messages must update the snapshot too. Other errors still fail the part.
+  The lookup is by RELEASE name in the release namespace only: a HelmRelease in `flux-system` or an Application in
+  `argocd` is reported as skipped, and the user runs `flux status` or `argo resources` for it.
 - **Only context in `meta.json`.** The metadata holds the release identity, the kubeconfig context, the server
   version and the caller's user and groups. It does not hold environment variables: they often carry tokens
   and passwords, and the snapshot already holds enough sensitive data. The helm-release-logs plugin takes the
@@ -331,15 +333,17 @@ stays within the read-only rule (ADR-0003). It is built from the following decis
   can say whose access it was taken with. It creates nothing that is stored, so the cluster is unchanged.
   If it is forbidden or not served, `user` and `groups` are omitted.
 - **Records can be re-applied.** Server-set fields (`resourceVersion`, `uid`, `creationTimestamp`,
-  `managedFields`, `generation`, `selfLink`) are dropped from each record, so `kubectl apply -f records/`
-  can recreate them.
+  `managedFields`, `generation`, `selfLink`) are dropped from each record, so `kubectl create -f records/`
+  can recreate them. `kubectl apply -f` is not the restore path: client-side apply stores the whole object in the
+  last-applied-configuration annotation, limited to 256 KiB, which typical release records exceed.
 - **Full logs, capped and sanitised.** A post-mortem needs what a container printed before it crashed, so
-  logs are read whole rather than tailed, and a restarted container also gets its previous log. Each log
-  read stops at 1 MiB, which bounds one container's size. Log text is untrusted container output, so each
+  logs are read from the start rather than tailed, and a restarted container also gets its previous log. Each log
+  read stops at 1 MiB, which bounds one container's size and keeps the beginning of a long log; the truncated log
+  ends with a marker line, since the end is what a tail would have kept. Log text is untrusted container output, so each
   line passes through `stripUnsafe`, as `health --logs` does: escape sequences and control characters are
   removed, and the files are safe to print in a terminal.
-- **Private files.** Every file is written with mode 0600 in a 0700 directory (the archive's entries are
-  0600 too), because records and values can hold secrets.
+- **Private files.** Every file is written with mode 0600 in a 0700 directory, which is forced to 0700 even when
+  an empty directory already existed (the archive's entries are 0600 too), because records and values can hold secrets.
 
 ## Invocation modes
 
