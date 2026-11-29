@@ -235,6 +235,7 @@ func NewRootCommand(o *Options) *cobra.Command {
 		newFluxCommand(o),
 		newManifestsCommand(o),
 		newNotesCommand(o),
+		newSnapshotCommand(o),
 		newStorageCommand(o),
 		newArgoCommand(o),
 		newLintCommand(o),

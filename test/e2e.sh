@@ -236,4 +236,15 @@ helm uninstall kept -n "$NS" --keep-history
 expect_out 2 'no-deployed-revision' "$BIN" stuck -n "$NS"
 "$BIN" stuck -A --older-than 0s
 
+# Snapshot of a release after the scenarios above, as a directory and as an archive.
+expect 0 "$BIN" snapshot demo -n "$NS" --output-dir "$TMP/snap"
+check "snapshot wrote meta.json" test -f "$TMP/snap/meta.json"
+check "snapshot wrote release records" sh -c "ls '$TMP/snap/records/'*.yaml >/dev/null"
+check "snapshot meta.json has mode 600" test "$(mode "$TMP/snap/meta.json")" = 600
+check "snapshot directory has mode 700" test "$(mode "$TMP/snap")" = 700
+expect 0 "$BIN" snapshot demo -n "$NS" --archive "$TMP/snap.tgz"
+check "snapshot archive lists meta.json" sh -c "tar -tzf '$TMP/snap.tgz' | grep -q '/meta.json\$'"
+check "snapshot archive has mode 600" test "$(mode "$TMP/snap.tgz")" = 600
+expect 1 "$BIN" snapshot demo -n "$NS" --output-dir "$TMP/snap"
+
 [ "$failures" = 0 ] && echo "e2e: all checks passed" || { echo "e2e: $failures check(s) failed"; exit 1; }

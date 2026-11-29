@@ -27,6 +27,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`manifests`** – the stored rendered manifest of a release revision, optionally with hooks or split into one file per object.
 - **`notes`** – the stored NOTES.txt of a release revision, like `helm get notes`.
 - **`storage`** – records of a release Helm cannot see (missing or wrong labels, undecodable, left in the other driver), and the record that makes `helm upgrade` fail with `release: already exists`.
+- **`snapshot`** – writes a read-only bundle of a release (records, history, values, manifests, resources, drift, health, hooks, Flux and Argo state, events, pods with their events and full logs) to a directory or a `.tgz`, for post-mortems and backups before a fix.
 - **`lint`** – render a local chart and show the rendered YAML around every template error and invalid document.
 - **`deprecated`** – apiVersions in a release revision that are removed or deprecated at a target Kubernetes version.
 - **`argo resources`** – resources an ArgoCD Application tracks, with sync, health, live state and Argo tracking metadata.
@@ -653,6 +654,100 @@ Fixes (not run):
   kubectl delete secret sh.helm.release.v1.web.v5 -n prod
 ```
 
+### snapshot
+
+```console
+$ helm-debug snapshot api -n prod
+Warning: the snapshot contains release records and values, which may contain secrets; it is written with mode 0600
+PART        STATUS   DETAIL
+records     ok
+history     ok
+values      ok
+values-all  ok
+manifests   ok
+resources   ok
+drift       error    <error text>
+health      ok
+hooks       ok
+flux        skipped  the HelmRelease CRD (helm.toolkit.fluxcd.io) is not installed in the cluster
+argo        skipped  the Application CRD (argoproj.io) is not installed in the cluster
+events      ok
+pods        ok
+logs        ok
+
+Snapshot written to api-snapshot-20261130T100000Z
+```
+
+`snapshot` collects the evidence of a release in one place without changing the cluster. It runs the
+`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status` and `argo resources`
+commands for the release and stores their output, and adds the release records, the Warning events of the
+release namespaces, the pods of its workloads (CronJob pods through the Jobs the CronJob owns) with their events and their full logs. Each part is independent:
+a failing part is marked `error` in the table and in `meta.json`, gets a `<part>.error.txt` file, and the
+snapshot continues. Problems that the commands report (drift, unhealthy pods) are recorded as normal output.
+A part is `skipped` when Flux or ArgoCD is not installed or the object is not found; a skipped part writes no file.
+`flux.json` and `argo.json` look only for a HelmRelease or an Application named RELEASE in the release namespace.
+A HelmRelease in `flux-system` or an Application in `argocd` is reported as `skipped`, so run
+`flux status NAME -n NS` or `argo resources APP -n NS` yourself for those.
+
+By default it writes `./<release>-snapshot-<UTC time>`, a directory that must not exist or must be empty. Its mode
+is set to 0700 even when an empty directory already existed. `--output-dir DIR` chooses the directory. `--archive FILE.tgz` writes a gzip-compressed tar with a single
+top directory and nothing else on disk; the file must not exist. The two flags are mutually exclusive. `-o json`
+or `-o yaml` prints the `meta.json` document instead of the table. Exit code is 0 when the snapshot is written,
+even if some parts failed, and 1 when the release does not exist or the snapshot cannot be written.
+
+```text
+api-snapshot-20261130T100000Z/
+├── meta.json                 helm-debug version, time, release, namespace, revision, storage, context, server, user, parts
+├── records/
+│   └── sh.helm.release.v1.api.v3.yaml   release Secrets or ConfigMaps, ready for kubectl create -f
+├── history.json
+├── values.json               user-supplied values
+├── values-all.json           values --all
+├── manifests.yaml            stored manifest with hooks
+├── resources.json
+├── drift.json
+├── health.json
+├── hooks.json
+├── flux.json
+├── argo.json
+├── events.json               Warning events of the release namespaces
+├── pods/
+│   └── prod/
+│       ├── api-6c8f9d7b5-x2k4p.json
+│       └── api-6c8f9d7b5-x2k4p.events.json
+├── logs/
+│   └── prod/
+│       └── api-6c8f9d7b5-x2k4p/
+│           ├── api.log
+│           └── api.previous.log   the log before the last restart, if the container restarted
+└── drift.error.txt           a failed part; the other parts are still written
+```
+
+Failed log reads are recorded as `logs/<ns>/<pod>/<container>[.previous].log.error.txt`.
+
+Logs are read from the start and stop at 1 MiB per container, so a long log keeps its beginning and loses its end.
+A truncated log ends with the line `[helm-debug: log truncated at 1 MiB; the end of the log is missing]`. For the
+end of a log, use `health --logs N` or `kubectl logs --tail`.
+
+The files hold release records and values, which can contain secrets: Secret data in the records is only
+base64-encoded, and values may hold passwords. Keep the snapshot private and do not attach it to tickets or
+shared CI artifacts. To use it in CI, store the archive only when the upgrade fails:
+
+```bash
+helm upgrade api ./chart -n prod || { helm-debug snapshot api --archive snapshot.tgz; exit 1; }
+```
+
+The `exit 1` is needed because `snapshot` exits 0 once the archive is written, so without it the failed upgrade
+would turn the CI job green.
+
+With `--atomic`, Helm has already rolled back (or, for a first install, removed) the release when the
+`||` branch runs; a removed release makes `snapshot` exit 1, so take the snapshot before the upgrade in that case.
+
+To put the release records back, unpack the archive and run `kubectl create -f records/`. Do not use
+`kubectl apply -f`: client-side apply stores the whole object in an annotation limited to 256 KiB, so it fails for
+typical release records. `kubectl apply --server-side -f records/` also works. The records are
+Helm's release storage; the snapshot does not hold the other live objects of the release.
+
 ### lint
 
 ```bash
@@ -1002,8 +1097,8 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 
 | Code | Meaning |
 |---|---|
-| 0 | No problems (`diff` always exits 0 when it succeeds) |
-| 1 | Execution error (no access, release not found, bad flags, …) |
+| 0 | No problems (`diff` always exits 0 when it succeeds; `snapshot` exits 0 when it writes the snapshot, even if some parts failed) |
+| 1 | Execution error (no access, release not found, bad flags, snapshot cannot be written, …) |
 | 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), HelmRelease not Ready or its latest revision failed/pending or no records (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
@@ -1031,6 +1126,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `images` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the workloads, `list` on pods and replicasets in their namespaces (a failed ReplicaSet list only drops the not-rolled-out check) |
 | `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace |
 | `argo resources` | `get` on applications.argoproj.io in the Application namespace, `get` on every tracked object |
+| `snapshot` | The union of the commands it runs (`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status`, `argo resources`), plus `list` on the release records (Secrets or ConfigMaps, selected by label) in the release namespace, `list` on events and jobs (for CronJob pods) in the release namespaces, `get` and `list` on pods and `get` on `pods/log`, and optional `create` on selfsubjectreviews (authentication.k8s.io): without it `user` and `groups` are left out of `meta.json` |
 
 ## Development
 

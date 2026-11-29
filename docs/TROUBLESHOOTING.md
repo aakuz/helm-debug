@@ -95,7 +95,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 52–53 | Why is a release stuck in `pending-install`, what to do? | ✅ `stuck -A` (with age and fix: `helm uninstall`) |
 | 54 | `cannot re-use a name that is still in use`? | ✅ `list --all` / `history` show the existing record; `stuck` if it is pending |
 | 55–57 | Were objects created before the failure? Partial installs? | ✅ `resources REL` (present/absent per object) |
-| 58–61 | What does `--atomic` do, how does it relate to `--wait`, when does it hide the cause? | ➖ Helm behavior; keep evidence with `history` (the failed revision stays) and #55 (snapshot) |
+| 58–61 | What does `--atomic` do, how does it relate to `--wait`, when does it hide the cause? | 🟡 Helm behavior is out of scope; keep evidence with `history` (the failed revision stays) and `snapshot REL --archive`, run right after the failure (with `--atomic`, a failed first install is already removed) |
 | 62–63 | Debugging an install timeout; what is Helm waiting for? | ✅ `health REL --logs 50`; the WAITING FOR line names what `--wait` still waits for |
 | 64 | Can a Job block install? | 🟡 hook Jobs: `hooks`; logs and running state: #47; Jobs with `--wait-for-jobs`: `health REL --wait-for-jobs` |
 | 65–66 | Can a PVC or LoadBalancer Service block `--wait`? | ✅ `health REL` (PVC phase, LoadBalancer address) |
@@ -134,8 +134,8 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 124 | Why does retrying `helm upgrade` not help? | ➖ the pending record blocks it until rolled back or removed |
 | 125–126 | When is a rollback safe; which revision? | ✅ `stuck` suggests the last deployed/superseded revision; `diff` shows what it reverts |
 | 127 | Rollback also ends in `pending-rollback`? | ✅ `stuck` reports `pending-rollback` too |
-| 128–133 | When may the latest release Secret be deleted; consequences; restoring history? | 🟡 `history` shows what remains; back up the records first: #55; records Helm does not see: `storage REL` |
-| 134–135 | What is inside a release Secret; can it be decoded? | ✅ decoded by `history`, `values --all`, `manifests --hooks`; raw backup: #55 |
+| 128–133 | When may the latest release Secret be deleted; consequences; restoring history? | 🟡 `history` shows what remains; back up the records first: `snapshot REL --archive` (its `records/` re-apply with `kubectl apply -f`); records Helm does not see: `storage REL` |
+| 134–135 | What is inside a release Secret; can it be decoded? | ✅ decoded by `history`, `values --all`, `manifests --hooks`; raw backup: `snapshot REL` (`records/`) |
 | 136 | Current revision corrupted, previous one fine? | ✅ `history` reports undecodable records as errors; storage checks: `storage REL` |
 
 ## 6. Rollback
@@ -361,8 +361,8 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 |---|---|---|
 | 479–481 | What is in a release Secret; one Secret per revision; growth? | ✅ `audit` (revision counts and sizes) |
 | 482 | `--history-max`? | ✅ `audit --max-revisions` flags releases that need it |
-| 483–484 | Deleting old revision Secrets; restoring history? | 🟡 `history` shows what remains; backup: #55 |
-| 485 | Backup before an emergency change? | 🔧 #55 |
+| 483–484 | Deleting old revision Secrets; restoring history? | 🟡 `history` shows what remains; backup: `snapshot REL --archive` |
+| 485 | Backup before an emergency change? | ✅ `snapshot REL --archive` (records, history, values, manifests, pods and logs); restore the records with `kubectl create -f records/` |
 | 486 | Storage other than Secrets? | ✅ `--storage configmap` (SQL driver is not supported) |
 | 487 | How does corrupted metadata show up? | ✅ decode errors in `history`/`list`; label/key mismatches: `storage REL` |
 
@@ -372,7 +372,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 |---|---|---|
 | 488–492 | Why `has no deployed releases`; all revisions failed; after `--keep-history`; recovery? | ✅ `stuck -A` reports `no-deployed-revision` and picks the fix: rollback to the highest superseded revision, else delete the kept records, else uninstall; `history REL` shows the statuses |
 | 493 | Rollback to a superseded revision? | ✅ yes; `history` lists them, `stuck` suggests them |
-| 494 | When to delete the metadata and reinstall? | 🟡 `stuck` prints the fix and its trade-off: `--keep-history` already deleted the objects, and deleting the kept records only drops the stored history so the name can be reused (only `resource-policy: keep` leftovers remain, `lost-found`); back up with #55 |
+| 494 | When to delete the metadata and reinstall? | 🟡 `stuck` prints the fix and its trade-off: `--keep-history` already deleted the objects, and deleting the kept records only drops the stored history so the name can be reused (only `resource-policy: keep` leftovers remain, `lost-found`); back up with `snapshot REL --archive` |
 
 ## 29. Chart version vs appVersion
 
@@ -477,7 +477,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 615 | Timeout only in prod: cluster differences? | 🔧 #26 (compare contexts), #46 |
 | 616 | Chart stopped uninstalling after a Kubernetes upgrade? | 🟡 `deprecated REL`; finalizers: `resources` (`terminating`); a release left `uninstalling`: `stuck` |
 | 617 | Install hangs only with `--wait`? | 🟡 the blocker is readiness, not the API: `health` (WAITING FOR line) |
-| 618 | `--atomic` removes the failed release: how to keep evidence? | 🔧 #55 |
-| 619 | Post-mortem without CI logs? | ✅ `history` (reasons), `diff`, `drift`; a timeline of all releases, newest first: `history -A --since 24h` |
-| 620 | What to save automatically on a failed deployment? | 🔧 #55 |
+| 618 | `--atomic` removes the failed release: how to keep evidence? | 🟡 `snapshot REL --archive` needs the release to exist: `--atomic` has already removed a failed first install, so take the snapshot before the upgrade, or run the upgrade without `--atomic` |
+| 619 | Post-mortem without CI logs? | ✅ `history` (reasons), `diff`, `drift`; a timeline of all releases, newest first: `history -A --since 24h`; the evidence of one release: `snapshot REL --archive` |
+| 620 | What to save automatically on a failed deployment? | ✅ `helm upgrade ... \|\| { helm-debug snapshot REL --archive snapshot.tgz; exit 1; }` (`exit 1` keeps the job red, since `snapshot` exits 0; see [snapshot](../README.md#snapshot)) |
 | 621 | What changed during an incident, which rollout introduced a bug, which releases failed across the cluster? | ✅ `history -A --since 2h` (timeline, newest first), `history -A --status failed` |

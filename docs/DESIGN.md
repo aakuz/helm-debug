@@ -303,6 +303,48 @@ Values come from local `-f` files and `--set` only. Secret values in context lin
 code 2 means problems were found, 1 means the chart or values could not be loaded. See
 [ADR 0006](adr/0006-client-side-chart-rendering.md).
 
+## Snapshot
+
+`snapshot` collects the evidence of one release (see the [README](../README.md#snapshot) for the layout) and
+stays within the read-only rule (ADR-0003). It is built from the following decisions.
+
+- **Reuses the commands.** Each command part is the output of an existing command, run through
+  `NewRootCommand` with a child `Options` that shares the parent's `*Clients` (no second connection, and the
+  same fakes in tests), with `Output` set to `json`. The `RunE` functions are not refactored, so a file has the
+  same content as the command prints when run by hand, and a change to a command reaches the snapshot
+  without a second code path. `manifests` is the exception: it is requested as `table`, which is already the
+  plain YAML stream.
+- **Collect once, write to a sink.** Parts are collected into a map of path to bytes, then written either
+  to a directory or to a `.tgz`. With `--archive`, nothing else touches the disk.
+- **`ErrProblems` is success.** A command returns `ErrProblems` (exit 2) for drift, unhealthy pods or blocked
+  objects. Those findings are why someone takes a snapshot, and the output is complete, so the part is `ok`
+  and its file is kept. Only a failure that prevents output (a lookup or API error) makes a part `error`.
+- **Flux and Argo "not installed" is skipped.** Most releases are not managed by Flux or ArgoCD, so
+  "CRD is not installed" and "not found" mean the part does not apply. Recording them as errors would make
+  every snapshot of a plain Helm release fail. They are matched on the error texts of `flux status` and
+  `argo resources`, so a change to those messages must update the snapshot too. Other errors still fail the part.
+  The lookup is by RELEASE name in the release namespace only: a HelmRelease in `flux-system` or an Application in
+  `argocd` is reported as skipped, and the user runs `flux status` or `argo resources` for it.
+- **Only context in `meta.json`.** The metadata holds the release identity, the kubeconfig context, the server
+  version and the caller's user and groups. It does not hold environment variables: they often carry tokens
+  and passwords, and the snapshot already holds enough sensitive data. The helm-release-logs plugin takes the
+  environment route; snapshot deliberately does not.
+- **SelfSubjectReview is the only non-GET call.** It asks the API server who the caller is, so the snapshot
+  can say whose access it was taken with. It creates nothing that is stored, so the cluster is unchanged.
+  If it is forbidden or not served, `user` and `groups` are omitted.
+- **Records can be re-applied.** Server-set fields (`resourceVersion`, `uid`, `creationTimestamp`,
+  `managedFields`, `generation`, `selfLink`) are dropped from each record, so `kubectl create -f records/`
+  can recreate them. `kubectl apply -f` is not the restore path: client-side apply stores the whole object in the
+  last-applied-configuration annotation, limited to 256 KiB, which typical release records exceed.
+- **Full logs, capped and sanitised.** A post-mortem needs what a container printed before it crashed, so
+  logs are read from the start rather than tailed, and a restarted container also gets its previous log. Each log
+  read stops at 1 MiB, which bounds one container's size and keeps the beginning of a long log; the truncated log
+  ends with a marker line, since the end is what a tail would have kept. Log text is untrusted container output, so each
+  line passes through `stripUnsafe`, as `health --logs` does: escape sequences and control characters are
+  removed, and the files are safe to print in a terminal.
+- **Private files.** Every file is written with mode 0600 in a 0700 directory, which is forced to 0700 even when
+  an empty directory already existed (the archive's entries are 0600 too), because records and values can hold secrets.
+
 ## Invocation modes
 
 One `main`, built twice by goreleaser as `helm-debug` and `kubectl-helm_debug`, plus a Helm plugin
