@@ -92,6 +92,7 @@ func (w *unknownWalker) lookupRef(ref string) any {
 func (w *unknownWalker) walk(prefix string, user, defaults map[string]any, node map[string]any, top bool) {
 	props, _ := node["properties"].(map[string]any)
 	patterns, _ := node["patternProperties"].(map[string]any)
+	rootOpen := top && allowsExtraKeys(node)
 	for key, val := range user {
 		if top {
 			if key == "global" {
@@ -106,7 +107,9 @@ func (w *unknownWalker) walk(prefix string, user, defaults map[string]any, node 
 		_, inDefaults := defaults[key]
 		_, inProps := props[key]
 		if !inDefaults && !inProps && !matchesAny(patterns, key) {
-			w.unknown = append(w.unknown, UnknownKey{Path: path, Hint: hint(prefix, key, defaults, props)})
+			if !rootOpen {
+				w.unknown = append(w.unknown, UnknownKey{Path: path, Hint: hint(prefix, key, defaults, props)})
+			}
 			continue
 		}
 		child, ok := val.(map[string]any)
@@ -118,7 +121,7 @@ func (w *unknownWalker) walk(prefix string, user, defaults map[string]any, node 
 			continue
 		}
 		childNode := w.resolve(props[key])
-		if open(childNode) {
+		if allowsExtraKeys(childNode) {
 			continue
 		}
 		_, hasProps := childNode["properties"]
@@ -130,10 +133,10 @@ func (w *unknownWalker) walk(prefix string, user, defaults map[string]any, node 
 	}
 }
 
-// open reports whether the schema node accepts arbitrary extra keys. An absent additionalProperties
+// allowsExtraKeys reports whether the schema node accepts arbitrary extra keys. An absent additionalProperties
 // does not: JSON Schema allows extras then, but a chart that lists properties and omits it almost
 // always means "these are the keys".
-func open(node map[string]any) bool {
+func allowsExtraKeys(node map[string]any) bool {
 	switch ap := node["additionalProperties"].(type) {
 	case bool:
 		return ap
@@ -164,7 +167,8 @@ func hint(prefix, key string, defaults, props map[string]any) string {
 		}
 	}
 	slices.Sort(cands) // sorted first, so the strict < below keeps the alphabetically first on ties
-	limit := max(2, len([]rune(key))/3)
+	n := len([]rune(key))
+	limit := min(max(2, n/3), n-1)
 	best, bestDist := "", limit+1
 	for _, c := range cands {
 		if d := levenshtein(key, c); d < bestDist {

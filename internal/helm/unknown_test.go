@@ -129,10 +129,34 @@ func TestUnknownValues(t *testing.T) {
 		},
 		{
 			name:        "absent additionalProperties does not open the level",
-			defaults:    map[string]any{"extra": map[string]any{"a": 1}},
+			defaults:    map[string]any{"extra": map[string]any{"aa": 1}},
 			schema:      `{"properties":{"extra":{"type":"object"}}}`,
-			user:        map[string]any{"extra": map[string]any{"b": 1}},
-			wantUnknown: []UnknownKey{{Path: "extra.b", Hint: "extra.a"}},
+			user:        map[string]any{"extra": map[string]any{"ab": 1}},
+			wantUnknown: []UnknownKey{{Path: "extra.ab", Hint: "extra.aa"}},
+		},
+		{
+			name:     "root additionalProperties true opens the top level",
+			defaults: map[string]any{"a": 1},
+			schema:   `{"additionalProperties":true,"properties":{"a":{}}}`,
+			user:     map[string]any{"extra": 1},
+		},
+		{
+			name:     "root additionalProperties schema object opens the top level",
+			defaults: map[string]any{"a": 1},
+			schema:   `{"additionalProperties":{},"properties":{"a":{}}}`,
+			user:     map[string]any{"extra": 1},
+		},
+		{
+			name:     "open root still skips dependencies and ignores global",
+			defaults: map[string]any{"a": 1},
+			schema:   `{"additionalProperties":true,"properties":{"a":{}}}`,
+			deps:     []*chart.Dependency{{Name: "postgresql"}},
+			user: map[string]any{
+				"extra":      1,
+				"postgresql": map[string]any{"auth": map[string]any{}},
+				"global":     map[string]any{"x": 1},
+			},
+			wantSkipped: []string{"postgresql"},
 		},
 		{
 			name:        "local $ref to definitions",
@@ -206,6 +230,36 @@ func TestUnknownValues(t *testing.T) {
 			wantUnknown: []UnknownKey{{Path: "serviceAcount", Hint: "serviceAccount"}},
 		},
 		{
+			name:        "one-letter key never gets a hint",
+			defaults:    map[string]any{"ab": 1},
+			user:        map[string]any{"q": 1},
+			wantUnknown: []UnknownKey{{Path: "q"}},
+		},
+		{
+			name:        "one-letter key: even distance 1 is not hinted",
+			defaults:    map[string]any{"a": 1},
+			user:        map[string]any{"b": 1},
+			wantUnknown: []UnknownKey{{Path: "b"}},
+		},
+		{
+			name:        "two-letter key: distance 1 is within threshold",
+			defaults:    map[string]any{"aa": 1},
+			user:        map[string]any{"ab": 1},
+			wantUnknown: []UnknownKey{{Path: "ab", Hint: "aa"}},
+		},
+		{
+			name:        "two-letter key: distance 2 exceeds threshold",
+			defaults:    map[string]any{"cd": 1},
+			user:        map[string]any{"ab": 1},
+			wantUnknown: []UnknownKey{{Path: "ab"}},
+		},
+		{
+			name:        "three-letter key: distance 2 is within threshold",
+			defaults:    map[string]any{"abc": 1},
+			user:        map[string]any{"axy": 1},
+			wantUnknown: []UnknownKey{{Path: "axy", Hint: "abc"}},
+		},
+		{
 			name:        "short key: distance 2 is within threshold",
 			defaults:    map[string]any{"abcde": 1},
 			user:        map[string]any{"abxye": 1},
@@ -274,11 +328,11 @@ func TestUnknownValues(t *testing.T) {
 
 func TestUnknownValuesNilMetadata(t *testing.T) {
 	t.Parallel()
-	unknown, skipped, err := UnknownValues(&chart.Chart{Values: map[string]any{"a": 1}}, map[string]any{"a": 2, "b": 1})
+	unknown, skipped, err := UnknownValues(&chart.Chart{Values: map[string]any{"aa": 1}}, map[string]any{"aa": 2, "ab": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(unknown, []UnknownKey{{Path: "b", Hint: "a"}}) || len(skipped) != 0 {
+	if !reflect.DeepEqual(unknown, []UnknownKey{{Path: "ab", Hint: "aa"}}) || len(skipped) != 0 {
 		t.Errorf("unknown = %#v, skipped = %#v", unknown, skipped)
 	}
 }

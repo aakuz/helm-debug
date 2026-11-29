@@ -144,52 +144,59 @@ func TestValuesUnknownExitCode(t *testing.T) {
 
 func TestValuesUnknownRevision(t *testing.T) {
 	t.Parallel()
-	c := typoCluster(t)
 	cases := []struct {
+		name     string
 		args     []string
 		revision float64
 		problems bool
 	}{
-		{[]string{"--revision", "1"}, 1, true},
-		{[]string{"-r", "2"}, 2, false},
-		{nil, 2, false},
+		{"long flag picks revision 1", []string{"--revision", "1"}, 1, true},
+		{"short flag picks revision 2", []string{"-r", "2"}, 2, false},
+		{"default is latest", nil, 2, false},
 	}
 	for _, tt := range cases {
-		args := append([]string{"api", "--unknown", "-o", "json"}, tt.args...)
-		out, _, err := runValues(t, c, args...)
-		wantProblems(t, err, tt.problems)
-		var got struct{ Revision float64 }
-		if err := json.Unmarshal([]byte(out), &got); err != nil {
-			t.Fatalf("%v: not json: %v\n%s", tt.args, err, out)
-		}
-		if got.Revision != tt.revision {
-			t.Errorf("%v: revision = %v, want %v", tt.args, got.Revision, tt.revision)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			args := append([]string{"api", "--unknown", "-o", "json"}, tt.args...)
+			out, _, err := runValues(t, typoCluster(t), args...)
+			wantProblems(t, err, tt.problems)
+			var got struct{ Revision float64 }
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("not json: %v\n%s", err, out)
+			}
+			if got.Revision != tt.revision {
+				t.Errorf("revision = %v, want %v", got.Revision, tt.revision)
+			}
+		})
 	}
 }
 
 func TestValuesUnknownFlagConflicts(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "values.yaml")
 	cases := []struct {
-		args []string
-		want string
+		name  string
+		extra func(path string) []string
+		want  string
 	}{
-		{[]string{"--all"}, "--unknown cannot be combined with --all"},
-		{[]string{"--output-file", path}, "--unknown cannot be combined with --output-file"},
+		{"all", func(string) []string { return []string{"--all"} }, "--unknown cannot be combined with --all"},
+		{"output-file", func(path string) []string { return []string{"--output-file", path} }, "--unknown cannot be combined with --output-file"},
 	}
 	for _, tt := range cases {
-		args := append([]string{"api", "--unknown"}, tt.args...)
-		out, _, err := runValues(t, typoCluster(t), args...)
-		if err == nil || errors.Is(err, ErrProblems) || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("%v: err = %v, want %q", tt.args, err, tt.want)
-		}
-		if strings.Contains(out, unknownSecret) {
-			t.Errorf("%v: value leaked to stdout: %s", tt.args, out)
-		}
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("--output-file must not be written with --unknown, stat err = %v", err)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "values.yaml")
+			args := append([]string{"api", "--unknown"}, tt.extra(path)...)
+			out, _, err := runValues(t, typoCluster(t), args...)
+			if err == nil || errors.Is(err, ErrProblems) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+			if strings.Contains(out, unknownSecret) {
+				t.Errorf("value leaked to stdout: %s", out)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("output file must not be written with --unknown, stat err = %v", err)
+			}
+		})
 	}
 }
 
@@ -235,27 +242,33 @@ func TestValuesUnknownSchemaAndAlias(t *testing.T) {
 // Values are never printed in --unknown mode, in any format, and no secrets warning is needed.
 func TestValuesUnknownNeverPrintsValues(t *testing.T) {
 	t.Parallel()
-	c := typoCluster(t)
-	for _, args := range [][]string{
-		{"api", "-r", "1", "--unknown"},
-		{"api", "-r", "1", "--unknown", "-o", "json"},
-		{"api", "-r", "1", "--unknown", "-o", "yaml"},
-		{"api", "-r", "1", "--unknown", "--verbose"},
-		{"api", "-r", "2", "--unknown", "--verbose"},
-	} {
-		out, errOut, err := runValues(t, c, args...)
-		if err != nil && !errors.Is(err, ErrProblems) {
-			t.Fatalf("%v: %v", args, err)
-		}
-		if strings.Contains(out+errOut, unknownSecret) {
-			t.Errorf("%v: value leaked:\n%s\n%s", args, out, errOut)
-		}
-		if err != nil && strings.Contains(err.Error(), unknownSecret) {
-			t.Errorf("%v: value leaked in error: %v", args, err)
-		}
-		if strings.Contains(errOut, "may contain secrets") {
-			t.Errorf("%v: unexpected secrets warning in --unknown mode: %q", args, errOut)
-		}
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"table", []string{"api", "-r", "1", "--unknown"}},
+		{"json", []string{"api", "-r", "1", "--unknown", "-o", "json"}},
+		{"yaml", []string{"api", "-r", "1", "--unknown", "-o", "yaml"}},
+		{"verbose with unknown keys", []string{"api", "-r", "1", "--unknown", "--verbose"}},
+		{"verbose clean", []string{"api", "-r", "2", "--unknown", "--verbose"}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			out, errOut, err := runValues(t, typoCluster(t), tt.args...)
+			if err != nil && !errors.Is(err, ErrProblems) {
+				t.Fatalf("%v", err)
+			}
+			if strings.Contains(out+errOut, unknownSecret) {
+				t.Errorf("value leaked:\n%s\n%s", out, errOut)
+			}
+			if err != nil && strings.Contains(err.Error(), unknownSecret) {
+				t.Errorf("value leaked in error: %v", err)
+			}
+			if strings.Contains(errOut, "may contain secrets") {
+				t.Errorf("unexpected secrets warning in --unknown mode: %q", errOut)
+			}
+		})
 	}
 }
 

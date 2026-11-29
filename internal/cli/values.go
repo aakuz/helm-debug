@@ -106,7 +106,7 @@ func reportUnknown(o *Options, rel *rspb.Release) error {
 	if err != nil {
 		return err
 	}
-	rep := unknownReport{rel.Name, rel.Namespace, rel.Version, unknown, skipped}
+	rep := unknownReport{Release: rel.Name, Namespace: rel.Namespace, Revision: rel.Version, Unknown: unknown, Skipped: skipped}
 	if err := o.print(rep, func(w io.Writer) {
 		if len(unknown) == 0 {
 			fmt.Fprintf(w, "No unknown keys in %s revision %d\n", rel.Name, rel.Version)

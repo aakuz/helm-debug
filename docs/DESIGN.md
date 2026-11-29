@@ -110,7 +110,7 @@ subset is `properties`, `patternProperties`, `additionalProperties` and local `$
 openness needs an explicit author signal (an empty `{}` or null default, or `additionalProperties` set to
 `true` or a schema). A hint is the known key at the same level (default keys and schema properties) with the
 smallest Levenshtein distance, case-sensitive, ties to the alphabetically first, and only within
-`max(2, len(key)/3)`. Levenshtein is local to avoid a dependency. Lists are never descended into.
+`min(max(2, len(key)/3), len(key)-1)` (length in runes, so one-letter keys never get a hint). Levenshtein is local to avoid a dependency. Lists are never descended into.
 
 ## Immutable fields
 
