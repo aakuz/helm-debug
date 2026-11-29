@@ -51,7 +51,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 3 | Why can `helm list` miss a release whose Secret exists? | 🟡 `list --all` shows pending/uninstalled ones; records in another namespace or driver: #24, `storage REL` |
 | 4 | `helm list` vs `helm status` vs `helm history`? | ✅ `list` = latest revision per release, `history` = every revision with failure reason, `health` = live state |
 | 5 | Which release states exist? | ➖ deployed, failed, pending-install/upgrade/rollback, superseded, uninstalling, uninstalled, unknown; all shown by `history` |
-| 6–14 | What do `deployed`, `failed`, `pending-*`, `uninstalling`, `superseded`, `uninstalled`, `unknown` mean? | ➖ Helm concept; `history` shows them, `stuck` flags pending ones, `health` exits 2 on problem states |
+| 6–14 | What do `deployed`, `failed`, `pending-*`, `uninstalling`, `superseded`, `uninstalled`, `unknown` mean? | ➖ Helm concept; `history` shows them, `stuck` flags pending and uninstalling ones, `health` exits 2 on problem states |
 | 15 | Where does Helm store release state? | ✅ Secrets (or ConfigMaps, `--storage`) in the release namespace; `audit` lists them with sizes |
 | 16 | How to find the Secrets of one release? | ✅ `history REL`, `audit`; raw: `kubectl get secret -l owner=helm,name=REL` |
 | 17 | What is `sh.helm.release.v1.foo.v17`? | ➖ the record of revision 17 of release `foo`; decoded by `history`, `manifests`, `values` |
@@ -228,7 +228,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 287–288 | `hook-delete-policy`, `before-hook-creation` vs `hook-succeeded` vs `hook-failed`? | ✅ `hooks` (DELETE-POLICY) |
 | 289 | Old hook object blocks the next upgrade? | ✅ `hooks` (`orphan` status for leftovers) |
 | 290–292 | Hook weight, order, several hooks of one type? | ✅ `hooks` (WEIGHT, EVENT) |
-| 293–295 | pre-delete hook blocks uninstall; `--no-hooks` and its consequences? | 🟡 `hooks` shows pre-delete hooks; logs: #47; uninstalling releases: #54 |
+| 293–295 | pre-delete hook blocks uninstall; `--no-hooks` and its consequences? | 🟡 `hooks` shows pre-delete hooks; logs: #47; `stuck` flags a release left `uninstalling` and gives the `--no-hooks` retry |
 | 296 | Why are hooks not managed like other objects? | ➖ Helm does not track hooks as release objects; `resources` lists them separately |
 
 ## 14. CRDs
@@ -320,9 +320,9 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 431–434 | What uninstall does and deletes; history; `--keep-history`? | ➖ Helm concept; `history` shows `uninstalled` records |
-| 435–436 | `upgrade --install` after `--keep-history`; `has no deployed releases`? | 🔧 #54 |
-| 437–438 | `uninstalling`; why does uninstall hang? | 🟡 `resources REL` shows objects still `terminating` and their finalizers; stuck `uninstalling`: #54 |
+| 431–434 | What uninstall does and deletes; history; `--keep-history`? | ➖ Helm concept; `history` shows `uninstalled` records; after `--keep-history` with no deployed revision, `stuck` reports `no-deployed-revision` |
+| 435–436 | `upgrade --install` after `--keep-history`; `has no deployed releases`? | ✅ `stuck -A` reports `no-deployed-revision` with its fix (rollback, delete kept records, or uninstall) |
+| 437–438 | `uninstalling`; why does uninstall hang? | 🟡 `stuck` flags a release left `uninstalling`; `resources REL` shows objects still `terminating` and their finalizers |
 | 439–442 | Finalizers, `deletionTimestamp`, when to remove a finalizer? | ✅ `resources REL` (`terminating`, deletion age, finalizers; prints the patch with a warning) |
 | 443–446 | pre/post-delete hooks, `--no-hooks`? | 🟡 `hooks REL`; logs: #47 |
 | 447–448 | `--wait` on uninstall; Namespace termination? | 🟡 `resources REL` shows which objects of the release are `terminating` and why |
@@ -370,9 +370,9 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 488–492 | Why `has no deployed releases`; all revisions failed; after `--keep-history`; recovery? | 🔧 #54; meanwhile `history REL` shows the statuses |
+| 488–492 | Why `has no deployed releases`; all revisions failed; after `--keep-history`; recovery? | ✅ `stuck -A` reports `no-deployed-revision` and picks the fix: rollback to the highest superseded revision, else delete the kept records, else uninstall; `history REL` shows the statuses |
 | 493 | Rollback to a superseded revision? | ✅ yes; `history` lists them, `stuck` suggests them |
-| 494 | When to delete the metadata and reinstall? | 🟡 #54 prints the trade-off; back up with #55 |
+| 494 | When to delete the metadata and reinstall? | 🟡 `stuck` prints the fix and its trade-off (deleting kept records forgets the release, objects stay unmanaged); back up with #55 |
 
 ## 29. Chart version vs appVersion
 
@@ -404,7 +404,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 530–533 | Install/upgrade remediation, rollback vs uninstall, `RetryOnFailure`? | 🔧 #56 (shows the configured remediation and what happens next) |
 | 534–539 | `valuesFrom` missing ConfigMap/Secret; HelmRepository/HelmChart/OCIRepository not Ready? | 🔧 #56 |
 | 540–541 | `dependsOn` blocking; dependency cycles? | 🔧 #56 |
-| 542–543 | Failed uninstall of a HelmRelease; disabling hooks for uninstall? | 🟡 `flux status`, `hooks`; finalizers: `resources` (`terminating`) |
+| 542–543 | Failed uninstall of a HelmRelease; disabling hooks for uninstall? | 🟡 `flux status`, `hooks`; a release left `uninstalling`: `stuck` (retry with `--no-hooks`); finalizers: `resources` (`terminating`) |
 | 544 | CRD `Create`/`CreateReplace` policy? | ✅ `crds REL` shows the resulting CRD state |
 | 545–546 | Manual `helm upgrade` of a Flux release; next reconcile? | ✅ `history` shows the manual revision; `flux status` the reconciliation |
 
@@ -462,7 +462,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 598 | CI died during an upgrade: safe next step? | ✅ `stuck` (revision, age, fix), `diff REL N-1 N` |
 | 599 | Rollback returns an immutable-field error? | ✅ `diff REL CURRENT TARGET` (`immutable` status, fields, recreate command) |
 | 600 | CRD stayed old after upgrade: how to prove it? | ✅ `crds REL` |
-| 601 | Uninstall hangs for 30 minutes: first checks? | 🟡 `stuck` (#54 for `uninstalling`), `hooks`, `resources` (`terminating` objects and their finalizers) |
+| 601 | Uninstall hangs for 30 minutes: first checks? | 🟡 `stuck` (`uninstalling`, fix `helm uninstall`), `hooks`, `resources` (`terminating` objects and their finalizers) |
 | 602 | pre-delete Job fails because a Secret is gone? | 🟡 `hooks REL`; logs: #47 |
 | 603 | Record shows a pending operation but no Helm process exists? | ✅ `stuck` |
 | 604 | Old API removed after a Kubernetes upgrade? | ✅ `deprecated REL`; fix with `helm-mapkubeapis` |
@@ -475,7 +475,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 612–613 | Live object right, pod spec old; StatefulSet does not update pods? | ✅ `health` (StatefulSet partition, `OnDelete`); images per pod: `images REL` |
 | 614 | New ReplicaSet never becomes Ready: is Helm to blame? | ✅ `health REL --logs 50` |
 | 615 | Timeout only in prod: cluster differences? | 🔧 #26 (compare contexts), #46 |
-| 616 | Chart stopped uninstalling after a Kubernetes upgrade? | 🟡 `deprecated REL`; finalizers: `resources` (`terminating`) |
+| 616 | Chart stopped uninstalling after a Kubernetes upgrade? | 🟡 `deprecated REL`; finalizers: `resources` (`terminating`); a release left `uninstalling`: `stuck` |
 | 617 | Install hangs only with `--wait`? | 🟡 the blocker is readiness, not the API: `health` (WAITING FOR line) |
 | 618 | `--atomic` removes the failed release: how to keep evidence? | 🔧 #55 |
 | 619 | Post-mortem without CI logs? | ✅ `history` (reasons), `diff`, `drift`; a timeline of all releases, newest first: `history -A --since 24h` |

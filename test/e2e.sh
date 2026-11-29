@@ -71,6 +71,7 @@ helm install drifty "$CHART" -n "$NS" --wait --timeout 120s
 helm install hooked "$CHART" -n "$NS" --set hookJob=true --wait --timeout 120s
 helm install legacy "$CHART" -n "$NS" --set legacyTestHook=true --wait --timeout 120s
 helm install lost "$CHART" -n "$NS" --wait --timeout 120s
+helm install kept "$CHART" -n "$NS" --wait --timeout 120s
 helm install crash "$CHART" -n "$NS" --set image=busybox:1.36 --set-json 'command=["sh","-c","echo boom; exit 1"]'
 
 expect 0 "$BIN" resources demo -n "$NS"
@@ -229,6 +230,10 @@ expect 2 "$BIN" stuck -n "$NS" --older-than 0s
 expect 0 "$BIN" stuck -n "$NS"
 expect_out 0 'pending-upgrade' "$BIN" list -n "$NS" --all
 check "list hides the pending release without --all" sh -c "! '$BIN' list -n '$NS' | grep -q pending-upgrade"
+
+# Uninstall with kept history: no deployed revision remains.
+helm uninstall kept -n "$NS" --keep-history
+expect_out 2 'no-deployed-revision' "$BIN" stuck -n "$NS"
 "$BIN" stuck -A --older-than 0s
 
 [ "$failures" = 0 ] && echo "e2e: all checks passed" || { echo "e2e: $failures check(s) failed"; exit 1; }
