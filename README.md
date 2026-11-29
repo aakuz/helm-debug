@@ -247,7 +247,7 @@ kinds). An execution error takes precedence over drift when both occur.
 `--ignore KIND:POINTER` skips a field on both the declared and the live object, so it never counts as
 drift. It is repeatable; `KIND` must match the object's kind exactly (case-sensitive), `*` matches any
 kind, and `POINTER` is an RFC 6901 JSON pointer that starts with `/` (`~1` is `/`, `~0` is `~`). Quote
-the value in the shell, because of `*`. An invalid value fails before any cluster call. Ignored fields
+the value in the shell, because of `*`. A numeric list index removes the element at that position on each side, so when the declared and live lists differ in order or length (for example an injected sidecar container) it can skip different elements; prefer pointers to map keys. An invalid value fails before any cluster call. Ignored fields
 never appear in the changed fields, the diff, the `Immutable fields` block or `--values`.
 
 ```console

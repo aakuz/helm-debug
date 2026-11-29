@@ -68,7 +68,10 @@ that were removed from the live object are listed in "# removed:" comments.
 --ignore KIND:/json/pointer removes a field from both sides before comparing,
 so it appears in neither the table, the diff nor --values. KIND is matched
 exactly ("*" matches any kind); the pointer is an RFC 6901 JSON pointer, where
-~1 stands for / and ~0 for ~. Numeric tokens index into lists. Skipped fields
+~1 stands for / and ~0 for ~. Numeric tokens index into lists, and the element
+at that position is removed on each side, so when the declared and live lists
+differ in order or length (for example an injected sidecar container) it can skip
+different elements; prefer pointers to map keys. Skipped fields
 that exist on either side are listed after the table.
 /spec/replicas of a Deployment or StatefulSet that a HorizontalPodAutoscaler
 scales is skipped automatically. If the HorizontalPodAutoscalers cannot be

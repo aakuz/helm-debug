@@ -559,3 +559,110 @@ func TestDriftNoIgnoredSectionWithoutIgnores(t *testing.T) {
 		t.Fatalf("no ignore rules, no HPA: nothing to report:\n%s", out)
 	}
 }
+
+// TestDriftIgnoredImmutableField: an ignored immutable field is no longer drift, so it leaves the
+// immutable section too.
+func TestDriftIgnoredImmutableField(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		check func(t *testing.T, out string)
+	}{
+		{"json", func(t *testing.T, out string) {
+			status, changes, ignored := parseDriftIgnore(t, out).row(t, "Deployment/web")
+			if status != "in-sync" || len(changes) != 0 || strings.Join(ignored, ",") != "/spec/selector (--ignore)" {
+				t.Errorf("Deployment/web: status %q changes %q ignored %q, want in-sync with /spec/selector (--ignore)\n%s", status, changes, ignored, out)
+			}
+			var raw struct {
+				Resources []map[string]json.RawMessage `json:"resources"`
+			}
+			if err := json.Unmarshal([]byte(out), &raw); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range raw.Resources {
+				if _, ok := row["immutable"]; ok {
+					t.Errorf("ignored immutable field still has an immutable key:\n%s", out)
+				}
+			}
+		}},
+		{"table", func(t *testing.T, out string) {
+			if strings.Contains(out, "Immutable fields") || strings.Contains(out, "kubectl") {
+				t.Errorf("ignored immutable field still in the immutable section:\n%s", out)
+			}
+			if !strings.Contains(out, "  Deployment prod/web /spec/selector (--ignore)\n") {
+				t.Errorf("ignored selector not listed:\n%s", out)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.release("api", "prod", 1, common.StatusDeployed, `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+`)
+			c.live = append(c.live, liveObject("apps/v1", "Deployment", "prod", "web", map[string]any{"spec": map[string]any{
+				"replicas": int64(2),
+				"selector": map[string]any{"matchLabels": map[string]any{"app": "web-old"}},
+			}}))
+			args := []string{"drift", "api", "--ignore", "Deployment:/spec/selector"}
+			if tt.name == "json" {
+				args = append(args, "-o", "json")
+			}
+			out, err := run(t, c, "prod", args...)
+			wantProblems(t, err, false)
+			tt.check(t, out)
+		})
+	}
+}
+
+// TestDriftIgnoredSecretKey: ignoring one Secret key keeps the other reported and masked, and no
+// value of either key leaks.
+func TestDriftIgnoredSecretKey(t *testing.T) {
+	t.Parallel()
+	secrets := []string{"declared-a", "declared-b", "live-a", "live-b"}
+	for _, format := range []string{"table", "json"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			c := newCluster(t)
+			c.release("api", "prod", 1, common.StatusDeployed, "apiVersion: v1\nkind: Secret\nmetadata:\n  name: creds\ndata:\n  a: "+b64("declared-a")+"\n  b: "+b64("declared-b")+"\n")
+			c.live = append(c.live, liveObject("v1", "Secret", "prod", "creds", map[string]any{
+				"data": map[string]any{"a": b64("live-a"), "b": b64("live-b")},
+			}))
+			out, err := run(t, c, "prod", "drift", "api", "-o", format, "--ignore", "Secret:/data/a")
+			wantProblems(t, err, true)
+			for _, s := range secrets {
+				if strings.Contains(out, s) || strings.Contains(out, b64(s)) {
+					t.Errorf("leaked %q:\n%s", s, out)
+				}
+			}
+			// The JSON encoder escapes < and >.
+			text := strings.NewReplacer("\\u003c", "<", "\\u003e", ">").Replace(out)
+			if !strings.Contains(text, "<masked") {
+				t.Errorf("remaining key not masked:\n%s", out)
+			}
+			// Diff lines are "-  b: ..." / "+  b: ...": key b stays, key a is gone.
+			if strings.Contains(text, "  a:") || !strings.Contains(text, "  b: <masked") {
+				t.Errorf("diff must show masked b and not a:\n%s", out)
+			}
+			if format == "table" {
+				if !strings.Contains(out, "/data/b") || !strings.Contains(out, "  Secret prod/creds /data/a (--ignore)\n") {
+					t.Errorf("want /data/b reported and /data/a listed as ignored:\n%s", out)
+				}
+				return
+			}
+			res := parseDriftIgnore(t, out)
+			status, changes, ignored := res.row(t, "Secret/creds")
+			if status != "drifted" || strings.Join(changes, ",") != "/data/b" || strings.Join(ignored, ",") != "/data/a (--ignore)" {
+				t.Errorf("Secret/creds: status %q changes %q ignored %q, want drifted [/data/b] ignored [/data/a (--ignore)]\n%s", status, changes, ignored, out)
+			}
+		})
+	}
+}
