@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 	releaseutil "helm.sh/helm/v4/pkg/release/v1/util"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
 	"github.com/aakuz/helm-debug/internal/helm"
@@ -23,10 +24,17 @@ type driftRow struct {
 	Error   string   `json:"error,omitempty"`
 
 	Immutable *kube.ImmutableChange `json:"immutable,omitempty"`
+	Ignored   []IgnoredField        `json:"ignored,omitempty"`
 
 	// values and removed feed `drift --values`; they are not part of the structured output.
 	values  map[string]any
 	removed []string
+}
+
+// IgnoredField is a pointer that was left out of the comparison and why.
+type IgnoredField struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 type driftResult struct {
@@ -34,10 +42,12 @@ type driftResult struct {
 	Namespace string     `json:"namespace"`
 	Revision  int        `json:"revision"`
 	Resources []driftRow `json:"resources"`
+	Warnings  []string   `json:"warnings,omitempty"`
 }
 
 func newDriftCommand(o *Options) *cobra.Command {
 	var values bool
+	var ignore []string
 	cmd := &cobra.Command{
 		Use:   "drift RELEASE",
 		Short: "Compare the latest stored manifest with live objects",
@@ -53,14 +63,31 @@ With --values the table is replaced by a values-like YAML document of the live
 values at the drifted paths, one per drifted object. It is not mapped to chart
 values keys: the manifest is already rendered, so map the fields by hand. Fields
 that were removed from the live object are listed in "# removed:" comments.
---values is ignored with -o json or -o yaml. Exits with code 2 for drift.`,
-		Args: cobra.ExactArgs(1),
+--values is ignored with -o json or -o yaml. Exits with code 2 for drift.
+
+--ignore KIND:/json/pointer removes a field from both sides before comparing,
+so it appears in neither the table, the diff nor --values. KIND is matched
+exactly ("*" matches any kind); the pointer is an RFC 6901 JSON pointer, where
+~1 stands for / and ~0 for ~. Numeric tokens index into lists. Skipped fields
+that exist on either side are listed after the table.
+/spec/replicas of a Deployment or StatefulSet that a HorizontalPodAutoscaler
+scales is skipped automatically. If the HorizontalPodAutoscalers cannot be
+listed, a warning is printed and replicas are compared.`,
+		Example: `  helm-debug drift web --ignore 'Deployment:/spec/replicas' --ignore '*:/metadata/annotations/sidecar.istio.io~1status'`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			rules := make([]kube.IgnoreRule, len(ignore))
+			for i, v := range ignore {
+				var err error
+				if rules[i], err = kube.ParseIgnore(v); err != nil {
+					return err
+				}
+			}
 			c, err := o.NewClients(o)
 			if err != nil {
 				return err
 			}
-			result, err := runDrift(cmd, o, c, args[0])
+			result, err := runDrift(cmd, o, c, args[0], rules)
 			if err != nil {
 				return err
 			}
@@ -91,10 +118,11 @@ that were removed from the live object are listed in "# removed:" comments.
 		},
 	}
 	cmd.Flags().BoolVar(&values, "values", false, "Print the live values at drifted paths as YAML instead of the table (table output only)")
+	cmd.Flags().StringArrayVar(&ignore, "ignore", nil, `Skip a field: KIND:/json/pointer (KIND "*" for any kind); repeatable`)
 	return cmd
 }
 
-func runDrift(cmd *cobra.Command, o *Options, c *Clients, name string) (*driftResult, error) {
+func runDrift(cmd *cobra.Command, o *Options, c *Clients, name string, rules []kube.IgnoreRule) (*driftResult, error) {
 	rel, err := c.Store.Revision(name, c.Namespace, 0)
 	if err != nil {
 		return nil, err
@@ -120,6 +148,7 @@ func runDrift(cmd *cobra.Command, o *Options, c *Clients, name string) (*driftRe
 		}
 		return a.GetName() < b.GetName()
 	})
+	hpas, warnings := hpaTargets(cmd, c, objects, rel.Namespace)
 	rows := make([]driftRow, len(objects))
 	parallel(len(objects), o.Concurrency, func(i int) {
 		obj := objects[i]
@@ -139,17 +168,81 @@ func runDrift(cmd *cobra.Command, o *Options, c *Clients, name string) (*driftRe
 		live := c.Cluster.Get(cmd.Context(), resolved, row.Namespace, row.Name)
 		row.Status, row.Error = live.Status, live.Error
 		if live.Status == kube.StatusPresent {
-			row.Changes = kube.ChangedPaths(obj.Object, live.Object.Object)
+			declared, liveObj := obj.Object, live.Object.Object
+			objRules := rules
+			if hpa, ok := hpas[row.Namespace][row.Kind+"/"+row.Name]; ok {
+				objRules = append([]kube.IgnoreRule{{Kind: row.Kind, Pointer: "/spec/replicas", Reason: "managed by HPA " + hpa}}, rules...)
+			}
+			declared, liveObj, row.Ignored = applyIgnores(objRules, row.Kind, declared, liveObj)
+			row.Changes = kube.ChangedPaths(declared, liveObj)
 			row.Status = "in-sync"
 			if len(row.Changes) > 0 {
 				row.Status = "drifted"
 				row.Immutable = kube.ImmutableChanges(row.APIVersion, row.Kind, row.Namespace, row.Name, row.Changes)
-				driftDetails(o, &row, obj.Object, live.Object.Object)
+				driftDetails(o, &row, declared, liveObj)
 			}
 		}
 		rows[i] = row
 	})
-	return &driftResult{Release: rel.Name, Namespace: rel.Namespace, Revision: rel.Version, Resources: rows}, nil
+	return &driftResult{Release: rel.Name, Namespace: rel.Namespace, Revision: rel.Version, Resources: rows, Warnings: warnings}, nil
+}
+
+// applyIgnores removes the pointers of the matching rules from deep copies of
+// both objects. A pointer is reported only if it existed on either side, so
+// rules that matched nothing stay out of the output.
+func applyIgnores(rules []kube.IgnoreRule, kind string, declared, live map[string]any) (map[string]any, map[string]any, []IgnoredField) {
+	var applicable []kube.IgnoreRule
+	for _, r := range rules {
+		if r.Matches(kind) {
+			applicable = append(applicable, r)
+		}
+	}
+	if len(applicable) == 0 {
+		return declared, live, nil
+	}
+	declared, live = runtime.DeepCopyJSON(declared), runtime.DeepCopyJSON(live)
+	var ignored []IgnoredField
+	for _, r := range applicable {
+		// Both sides must be cleared, so no short-circuit.
+		inDeclared, inLive := kube.RemovePointer(declared, r.Pointer), kube.RemovePointer(live, r.Pointer)
+		if inDeclared || inLive {
+			ignored = append(ignored, IgnoredField{Path: r.Pointer, Reason: r.Reason})
+		}
+	}
+	return declared, live, ignored
+}
+
+// hpaTargets maps namespace -> "Kind/name" -> HPA name for the scalable
+// workloads of the manifest. A namespace that cannot be listed yields a warning
+// instead of an error, so drift still runs without the automatic ignore.
+func hpaTargets(cmd *cobra.Command, c *Clients, objects []*unstructured.Unstructured, releaseNS string) (map[string]map[string]string, []string) {
+	var namespaces []string
+	seen := map[string]bool{}
+	for _, obj := range objects {
+		if kind := obj.GetKind(); (kind != "Deployment" && kind != "StatefulSet") || !strings.HasPrefix(obj.GetAPIVersion(), "apps/") {
+			continue
+		}
+		ns := obj.GetNamespace()
+		if ns == "" {
+			ns = releaseNS
+		}
+		if !seen[ns] {
+			seen[ns] = true
+			namespaces = append(namespaces, ns)
+		}
+	}
+	sort.Strings(namespaces)
+	targets := map[string]map[string]string{}
+	var warnings []string
+	for _, ns := range namespaces {
+		t, err := c.Cluster.HPATargets(cmd.Context(), ns)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("cannot list HorizontalPodAutoscalers in %s: %v; spec.replicas of scaled workloads is compared", ns, err))
+			continue
+		}
+		targets[ns] = t
+	}
+	return targets, warnings
 }
 
 func printDrift(o *Options, w io.Writer, result *driftResult) {
@@ -167,6 +260,7 @@ func printDrift(o *Options, w io.Writer, result *driftResult) {
 		}
 	}
 	printImmutable(w, "Immutable fields (the live value differs from the release and Kubernetes does not allow changing it in place):", immutable)
+	printIgnored(w, result)
 	for _, row := range result.Resources {
 		if row.Diff == "" {
 			continue
@@ -180,6 +274,26 @@ func printDrift(o *Options, w io.Writer, result *driftResult) {
 	for _, row := range result.Resources {
 		if row.Error != "" {
 			fmt.Fprintf(w, "\nerror: %s/%s: %s\n", row.Kind, row.Name, row.Error)
+		}
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(w, "\n%s %s\n", o.paint("warning:", yellow), warning)
+	}
+}
+
+func printIgnored(w io.Writer, result *driftResult) {
+	first := true
+	for _, row := range result.Resources {
+		ref := row.Kind + " " + row.Name
+		if row.Namespace != "" {
+			ref = row.Kind + " " + row.Namespace + "/" + row.Name
+		}
+		for _, ig := range row.Ignored {
+			if first {
+				fmt.Fprint(w, "\nIgnored fields:\n")
+				first = false
+			}
+			fmt.Fprintf(w, "  %s %s (%s)\n", ref, ig.Path, ig.Reason)
 		}
 	}
 }

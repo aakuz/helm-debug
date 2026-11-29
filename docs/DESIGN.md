@@ -77,6 +77,17 @@ reveals more than the earlier path-only output, but still only reads (ADR-0003 i
 With `--show-secrets`, Secret values appear base64-encoded as stored (`stringData` is folded into `data`).
 In `--values` mode, absent objects and lookup errors are emitted as `# absent:` / `# error:` comments.
 
+`--ignore KIND:POINTER` (and the automatic HPA rule) removes the pointed subtree from both the declared
+and the live object before any comparison. One mechanism then covers the comparison, the diff, the
+immutable detection and `--values`, so an ignored field cannot leak into one of them. Removing it from
+only one side would turn the ignore into a permanent diff. The flag is a `StringArray`, not a
+`StringSlice`, because JSON pointers may contain commas. A rule that matches nothing is a no-op, and a
+rule is reported only if its pointer exists in either object before removal. The HPA rule lists
+`autoscaling/v2` HPAs once per namespace of the Deployments and StatefulSets in the manifest, and
+ignores `/spec/replicas` for the target matched by kind and name. If that list fails, the rule is
+dropped and a warning is recorded, because a missing HPA read must not hide replica drift silently
+and must not fail the command.
+
 ## CRDs
 
 `crds` collects the CRD documents of the chart's `crds/` files and of the rendered manifest, and GETs
