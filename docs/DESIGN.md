@@ -236,6 +236,36 @@ heartbeat) can be hidden; when more lines arrive between two polls than the wind
 `--all-logs` N), the lines in between are not shown. A read error is remembered per stream and printed again
 only when its text changes.
 
+## Images
+
+`images` is a separate command rather than a `health` section. `health` follows `helm --wait` semantics and
+is used for waiting, so it must stay what Helm would wait for. Which image runs, and whether the pods are
+on the declared template, is a question about provenance that a wait loop does not need answered.
+
+The declared image comes from the manifest's pod template (init containers, then containers), and the
+running image from the pod spec of each live pod, not from `status.containerStatuses[].image`. The runtime
+normalises the status image (it may show a resolved or fully qualified name), so the spec is the value the
+kubelet was asked to pull and the one that compares with the manifest. The digest is taken from the status
+`imageID`, because the spec only carries one when the tag is pinned by digest. Pods are grouped by
+(spec image, digest), so one tag running with two digests shows up as two groups. A pod without a declared
+container is grouped as `(missing)` and counts as a mismatch, so a stale rollout (a container added in the new
+revision while old pods still run) is not hidden. Succeeded and Failed pods are dropped for the four controller
+kinds: they are not part of the rollout, and an evicted pod of an old ReplicaSet would otherwise keep reporting
+"not rolled out" after the rollout has completed. Jobs and bare Pods keep them, since a finished pod is their result.
+
+Outdated detection (pods not on the declared template) is computed for two kinds only. StatefulSet pods are
+compared with `status.updateRevision` through `controller-revision-hash`. Deployment pods are compared with
+`pod-template-hash` of the newest owned ReplicaSet (highest `deployment.kubernetes.io/revision`). DaemonSets,
+ReplicaSets, Jobs and bare Pods report their images and digests but no outdated count. DaemonSet status has no
+`updateRevision` (unlike StatefulSet status), so there is no single revision to compare its pods with; DaemonSet
+rollout is checked by `health`. If ReplicaSets cannot be listed, only the
+outdated count of the Deployment is skipped and a warning is printed.
+
+Mutable tags (`latest`, no tag, one tag with several digests) are warnings, not problems. The tag may be
+moved on purpose, and the running image still matches the declared one, so the exit code stays 0. A
+mismatch, a digest-pinned image that runs another digest, an absent workload or an outdated pod is a problem
+(exit 2), because the running state differs from what the release declares.
+
 ## Flux HelmReleases
 
 `flux status` reads the HelmRelease CR only to resolve the release name and storage namespace and to

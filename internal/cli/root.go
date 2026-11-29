@@ -225,6 +225,7 @@ func NewRootCommand(o *Options) *cobra.Command {
 		newHistoryCommand(o),
 		newStuckCommand(o),
 		newHealthCommand(o),
+		newImagesCommand(o),
 		newLostFoundCommand(o),
 		newDeprecatedCommand(o),
 		newAuditCommand(o),

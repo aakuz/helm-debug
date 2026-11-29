@@ -350,10 +350,10 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 469–472 | ConfigMap change without pod restart; checksum annotations; non-deterministic checksums? | 🟡 `diff REL A B` shows whether the checksum changed; pods not rolled out: #53 |
+| 469–472 | ConfigMap change without pod restart; checksum annotations; non-deterministic checksums? | 🟡 `diff REL A B` shows whether the checksum changed; pods not rolled out: `images REL` (Deployments and StatefulSets; DaemonSets are not checked) |
 | 473–475 | Secrets in `--dry-run --debug`; hiding secrets while debugging? | ✅ `drift`/`diff` mask Secret data unless `--show-secrets`; `values` warns that values may hold secrets |
 | 476–477 | Immutable Secrets? | 🔧 #95 |
-| 478 | Secret rotation and Deployments? | 🔧 #53 (pods older than the latest template change) |
+| 478 | Secret rotation and Deployments? | 🟡 `images REL` shows pods left on an older template when a Secret change also changes the template (e.g. a checksum annotation); a Secret change that leaves the template unchanged is not visible |
 
 ## 27. Release storage
 
@@ -379,7 +379,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | # | Question | Answer with helm-debug |
 |---|---|---|
 | 495–496 | `version` vs `appVersion`; which one Helm uses? | ✅ `history` shows both; Helm selects by `version` |
-| 497–500 | Image changed without a chart bump; mutable tags; which image really runs; appVersion is not the image? | 🔧 #53; `diff REL A B` shows image changes between revisions |
+| 497–500 | Image changed without a chart bump; mutable tags; which image really runs; appVersion is not the image? | ✅ `images REL` (which image runs, mutable tags); `diff REL A B` shows image changes between revisions; `history` shows appVersion |
 
 ## 30. Drift
 
@@ -470,9 +470,9 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 606 | Installs locally, fails through Flux? | 🟡 `flux status`, `values REL`; sources and `valuesFrom`: #56 |
 | 607 | Works with Helm CLI but not ArgoCD? | ✅ `argo resources APP`; rendering differences are ➖ |
 | 608–609 | `template` passes, `--dry-run=server` fails; dry-run passes, install fails? | 🟡 API/admission/RBAC: `resources`, #57, #58 |
-| 610 | Upgrade succeeded but the app uses the old ConfigMap? | 🟡 `drift REL` (ConfigMap content), pods not restarted: #53 |
+| 610 | Upgrade succeeded but the app uses the old ConfigMap? | 🟡 `drift REL` (ConfigMap content), pods not restarted: `images REL` (Deployments and StatefulSets; DaemonSets are not checked) |
 | 611 | Values right, manifest right, live object different? | ✅ `drift REL` |
-| 612–613 | Live object right, pod spec old; StatefulSet does not update pods? | ✅ `health` (StatefulSet partition, `OnDelete`); images per pod: #53 |
+| 612–613 | Live object right, pod spec old; StatefulSet does not update pods? | ✅ `health` (StatefulSet partition, `OnDelete`); images per pod: `images REL` |
 | 614 | New ReplicaSet never becomes Ready: is Helm to blame? | ✅ `health REL --logs 50` |
 | 615 | Timeout only in prod: cluster differences? | 🔧 #26 (compare contexts), #46 |
 | 616 | Chart stopped uninstalling after a Kubernetes upgrade? | 🟡 `deprecated REL`; finalizers: `resources` (`terminating`) |

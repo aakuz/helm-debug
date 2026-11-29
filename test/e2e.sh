@@ -97,6 +97,8 @@ expect_out 0 'image: registry.k8s.io/pause' "$BIN" values demo -n "$NS" --all
 expect 0 "$BIN" values demo -n "$NS" --output-file "$TMP/values.yaml"
 check "values --output-file has mode 600" test "$(mode "$TMP/values.yaml")" = 600
 expect 1 "$BIN" values nope -n "$NS"
+expect_out 0 'registry.k8s.io/pause:3.10' "$BIN" images demo -n "$NS"
+expect 1 "$BIN" images nope -n "$NS"
 expect_out 0 'demo-hook' "$BIN" manifests demo -n "$NS" --hooks
 expect 0 "$BIN" manifests demo -n "$NS" --hooks --output-dir "$TMP/manifests"
 check "manifests --output-dir wrote the hook" grep -qr 'name: demo-hook' "$TMP/manifests"
