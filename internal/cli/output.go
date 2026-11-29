@@ -137,7 +137,7 @@ func statusColor(status string) string {
 		return green
 	case "failed", "unhealthy", "absent", "error", "unknown-kind", "mismatch", "missing", "removed", "not-served", "OutOfSync", "Degraded", "Missing", "Failed", "immutable":
 		return red
-	case "pending-install", "pending-upgrade", "pending-rollback", "uninstalling", "terminating", "drifted", "outdated", "changed", "deprecated", "Progressing", "Suspended":
+	case "pending-install", "pending-upgrade", "pending-rollback", "uninstalling", "no-deployed-revision", "terminating", "drifted", "outdated", "changed", "deprecated", "Progressing", "Suspended":
 		return yellow
 	}
 	return ""

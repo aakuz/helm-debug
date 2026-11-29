@@ -158,9 +158,16 @@ finalizer patch is only printed, since the tool is read-only (ADR-0003).
 
 ## Stuck releases
 
-The latest revision of a release has status `pending-*`, and it became pending more than
+The latest revision of a release has status `pending-*` or `uninstalling`, and it began more than
 `--older-than` ago. The suggested fix is `helm rollback <release> <last deployed/superseded revision>`,
 or `helm uninstall` when no good revision exists (a failed first install).
+
+Whether a release has a deployed revision is decided from the `status` label of each record, so a scan does not
+decode every record. History is loaded only when some record of the release has no label, or when a rollback
+target is needed. `no-deployed-revision` ignores `--older-than` because nothing is running and waiting does not
+change the state, whereas a pending or uninstalling operation may still finish. The kubectl command that deletes
+kept-history records uses the storage namespace, where the record objects live, not the release namespace:
+`helm` takes the release namespace, and the records are only reachable in the namespace the driver wrote them to.
 
 ## Health
 

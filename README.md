@@ -15,7 +15,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`diff`** – rendered manifest and user-values differences between two revisions.
 - **`find`** – which release(s) declare a given object.
 - **`history`** – revisions with status, chart/app version and the stored failure reason; without a release name, a newest-first timeline of all releases in a namespace or the cluster.
-- **`stuck`** – releases stuck in `pending-install/upgrade/rollback` and the command that unlocks them.
+- **`stuck`** – releases stuck pending, uninstalling or with no deployed revision, and the command that fixes each.
 - **`health`** – readiness of the objects `helm --wait` waits for (workloads, Pods, PVCs, LoadBalancer Services, and Jobs with `--wait-for-jobs`), what is still waiting, crashing pods and recent warning events.
 - **`images`** – declared images of a release revision compared with the images and digests the running pods use, and pods that are not on the latest template yet.
 - **`lost-found`** – objects that claim a Helm release which no longer exists in the cluster.
@@ -457,13 +457,40 @@ prod       web      1         2026-10-18 09:00:00  superseded  web-1.1.0  2.0   
 
 ```console
 $ helm-debug stuck -A
-NAMESPACE  RELEASE  REVISION  STATUS           AGE  FIX
-dev        fresh    1         pending-install  9h   helm uninstall fresh -n dev
-prod       backend  3         pending-upgrade  7h   helm rollback backend 2 -n prod
+NAMESPACE  RELEASE  REVISION  STATUS                AGE  FIX
+dev        fresh    1         pending-install       9h   helm uninstall fresh -n dev
+prod       backend  3         pending-upgrade       7h   helm rollback backend 2 -n prod
+prod       cache    4         uninstalling          2h   helm uninstall cache -n prod
+prod       search   3         no-deployed-revision  1d   helm rollback search 2 -n prod
+prod       legacy   1         no-deployed-revision  3d   kubectl delete secret -n prod -l owner=helm,name=legacy
 ```
 
-Releases that became pending less than `--older-than` ago (default `5m`) are skipped, because they
-may still be in progress.
+`stuck` checks the latest revision of every release and reports these states:
+
+- `pending-install`, `pending-upgrade`, `pending-rollback`: an operation stopped before it finished.
+  The fix is `helm rollback` to the last good revision, or `helm uninstall` after a failed first install.
+- `uninstalling`: `helm uninstall` started and did not finish, usually because a hook or a finalizer
+  blocks it. The fix is `helm uninstall NAME -n NS` again. If a hook hangs, `helm uninstall NAME -n NS --no-hooks`
+  skips the hooks; `helm-debug resources NAME` shows the objects still `terminating` and their finalizers.
+- `no-deployed-revision`: no revision of the release is `deployed`, so `helm upgrade` fails with
+  `has no deployed releases`. Nothing is running, so this state is reported at any age. The fix is the first
+  of these that applies:
+  1. A `superseded` revision exists: `helm rollback NAME REV -n NS` to the highest one. Rollback restores that
+     revision's config, which may be older than the one that last ran, so `helm upgrade` works again.
+  2. The latest revision is `uninstalled` (the release was uninstalled with `--keep-history`): `helm uninstall
+     --keep-history` already deleted the release's objects, and only objects annotated `helm.sh/resource-policy: keep`
+     survive. Deleting the kept records only drops the stored history so the name can be reused. Delete them with
+     `helm uninstall NAME -n NS`, or with `kubectl delete secret -n STORAGE_NS -l owner=helm,name=NAME` (or
+     `configmap` with `--storage configmap`). Only `resource-policy: keep` leftovers need `helm-debug lost-found`.
+     `STORAGE_NS` is the namespace where the records are stored, which can
+     differ from the release namespace.
+  3. Otherwise, for example when every revision failed: `helm uninstall NAME -n NS`, which removes the release
+     and the objects it manages.
+
+Releases whose latest revision is `pending-*` or `uninstalling` are skipped if the state began less than
+`--older-than` ago (default `5m`), because the operation may still be running. `--older-than` does not apply to
+`no-deployed-revision`. A release with a failed latest revision is not reported while an older revision is still
+`deployed`, because Helm keeps that revision active. `stuck` exits with 2 when it reports a release.
 
 ### lost-found
 
