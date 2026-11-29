@@ -1,0 +1,7 @@
+KEY          HINT
+image.tagg   image.tag
+legacyMode   -
+replicaCont  replicaCount
+
+not checked: postgresql (subchart defaults are not stored in the release record)
+note: offline check; a key the chart defines may still be unused by its templates

@@ -98,6 +98,20 @@ Masking is skipped with `--show-secrets`. User values (`Release.Config`) are dif
 YAML, unmasked. A difference is information,
 so the exit code is 0; only errors (unknown revision, bad arguments) exit 1.
 
+## Values
+
+`values --unknown` compares the user values with the chart defaults and `values.schema.json`, both from the
+release record, so it stays offline. The rules live in `internal/helm/unknown.go`. Subchart keys are skipped
+because `Chart.dependencies` is unexported and not serialised, so subchart defaults are not in the record; a
+top-level key named after a dependency (its alias when set, else its name) goes to `skipped`. The schema
+subset is `properties`, `patternProperties`, `additionalProperties` and local `$ref` to `#/definitions/X` or
+`#/$defs/X`, with cycle detection; other keywords are ignored, and invalid JSON is an error. Absent
+`additionalProperties` does not open a map: the schema's `properties` are the keys the chart declares, and
+openness needs an explicit author signal (an empty `{}` or null default, or `additionalProperties` set to
+`true` or a schema). A hint is the known key at the same level (default keys and schema properties) with the
+smallest Levenshtein distance, case-sensitive, ties to the alphabetically first, and only within
+`min(max(2, len(key)/3), len(key)-1)` (length in runes, so one-letter keys never get a hint). Levenshtein is local to avoid a dependency. Lists are never descended into.
+
 ## Immutable fields
 
 `internal/kube/immutable.go` holds one table of fields Kubernetes rejects changes to, keyed by API group
