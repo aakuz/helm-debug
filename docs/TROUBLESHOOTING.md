@@ -162,7 +162,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 164–166 | Wrong YAML type, `cannot overwrite table with non table`, `<nil>`? | ➖ rendering errors; context around the error: `helm-debug lint CHART` |
 | 167–172 | `default`, nil pointers, safe nested access, `required`? | ➖ template authoring |
 | 173–176 | `values.schema.json`, `--skip-schema-validation`? | ➖ Helm CLI |
-| 177–179 | Typos in values keys, unknown keys, unused values? | 🔧 #51 |
+| 177–179 | Is a values key a typo, or removed by the new chart version? Why is my value ignored? | 🟡 `values REL --unknown` reports keys the chart does not define, with a hint for typos; subchart keys are not checked, and whether a template reads a key cannot be proven offline |
 | 180 | A value works with `helm template` but not through Flux/Argo? | 🟡 `values REL` shows what Flux actually passed; Flux `valuesFrom` checks: #56 |
 
 ## 8. Go templates

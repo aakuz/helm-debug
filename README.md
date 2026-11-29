@@ -488,6 +488,24 @@ merged with the user values. `-o json` prints JSON and `--output-file PATH` writ
 file (mode 0600) instead of stdout. Values may contain secrets, so a warning is printed to stderr;
 they are never logged, not even with `--verbose`.
 
+`--unknown` reports user-supplied keys that neither the chart defaults nor `values.schema.json` define,
+which finds typos and keys removed by a newer chart. Each one shows the closest known key at the same
+level as a hint. Keys under `global`, and anything under a map the chart leaves open (an empty `{}` or
+null default, or a schema with `additionalProperties`), are not reported. Subchart keys are listed as
+not checked, since subchart defaults are not stored in the release record. The check is offline and
+cannot prove that a template reads a key. Only key paths are printed, never values. `-o json|yaml` works;
+`--all` and `--output-file` do not. Exit code is 2 when unknown keys are found.
+
+```console
+$ helm-debug values api -n prod --unknown
+KEY            HINT
+image.tagg     image.tag
+replicaCont    replicaCount
+
+not checked: postgresql (subchart defaults are not stored in the release record)
+note: offline check; a key the chart defines may still be unused by its templates
+```
+
 ### flux status
 
 ```bash
