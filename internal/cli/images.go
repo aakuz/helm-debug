@@ -130,9 +130,9 @@ Exits with code 2 when a workload is absent or unreadable, a container is a mism
 	return cmd
 }
 
-var imageWorkloadKinds = map[string]string{
-	"apps/v1/Deployment": "", "apps/v1/StatefulSet": "", "apps/v1/DaemonSet": "", "apps/v1/ReplicaSet": "",
-	"batch/v1/Job": "", "v1/Pod": "",
+var imageWorkloadKinds = map[kindKey]bool{
+	{"apps/v1", "Deployment"}: true, {"apps/v1", "StatefulSet"}: true, {"apps/v1", "DaemonSet"}: true,
+	{"apps/v1", "ReplicaSet"}: true, {"batch/v1", "Job"}: true, {"v1", "Pod"}: true,
 }
 
 // declaredContainers returns the init containers and then the containers of a manifest workload.
@@ -170,7 +170,7 @@ func runImages(cmd *cobra.Command, o *Options, c *Clients, name string, revision
 		if err := yaml.Unmarshal([]byte(doc), &obj.Object); err != nil {
 			return nil, fmt.Errorf("parsing release manifest: %w", err)
 		}
-		if _, ok := imageWorkloadKinds[obj.GetAPIVersion()+"/"+obj.GetKind()]; !ok || obj.GetName() == "" {
+		if _, ok := imageWorkloadKinds[kindKey{obj.GetAPIVersion(), obj.GetKind()}]; !ok || obj.GetName() == "" {
 			continue
 		}
 		ns := obj.GetNamespace()
@@ -223,17 +223,17 @@ func fillImages(cmd *cobra.Command, c *Clients, w *imageWorkload) {
 			w.Status, w.Error = kube.StatusError, err.Error()
 			return
 		}
-		s, err := metav1.LabelSelectorAsSelector(&ls)
+		pods, err = selectorPods(cmd, c, w.Namespace, &ls)
 		if err != nil {
-			w.Status, w.Error = kube.StatusError, fmt.Sprintf("invalid selector: %v", err)
+			w.Status, w.Error = kube.StatusError, err.Error()
 			return
 		}
-		items, err := c.Cluster.ListPods(ctx, w.Namespace, s.String())
-		if err != nil {
-			w.Status, w.Error = kube.StatusError, fmt.Sprintf("listing pods: %v", err)
-			return
+		if slices.Contains([]string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"}, w.Kind) {
+			// Pods that finished or were evicted are not part of the rollout.
+			pods = slices.DeleteFunc(pods, func(p corev1.Pod) bool {
+				return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+			})
 		}
-		pods = podsFrom(items)
 		outdated := func(corev1.Pod) bool { return false }
 		switch w.Kind {
 		case "StatefulSet":
@@ -241,7 +241,7 @@ func fillImages(cmd *cobra.Command, c *Clients, w *imageWorkload) {
 				outdated = func(p corev1.Pod) bool { return p.Labels["controller-revision-hash"] != rev }
 			}
 		case "Deployment":
-			hash, err := newestHash(cmd, c, w, s.String())
+			hash, err := newestHash(cmd, c, w, &ls)
 			if err != nil {
 				w.Warning = fmt.Sprintf("listing ReplicaSets: %v; not rolled out pods not checked", err)
 			} else if hash != "" {
@@ -255,8 +255,12 @@ func fillImages(cmd *cobra.Command, c *Clients, w *imageWorkload) {
 }
 
 // newestHash returns the pod-template-hash of the newest ReplicaSet owned by the Deployment, or "" if none.
-func newestHash(cmd *cobra.Command, c *Clients, w *imageWorkload, selector string) (string, error) {
-	items, err := c.Cluster.ListReplicaSets(cmd.Context(), w.Namespace, selector)
+func newestHash(cmd *cobra.Command, c *Clients, w *imageWorkload, ls *metav1.LabelSelector) (string, error) {
+	s, err := metav1.LabelSelectorAsSelector(ls)
+	if err != nil {
+		return "", fmt.Errorf("invalid selector: %w", err)
+	}
+	items, err := c.Cluster.ListReplicaSets(cmd.Context(), w.Namespace, s.String())
 	if err != nil {
 		return "", err
 	}
@@ -290,14 +294,14 @@ func groupPods(w *imageWorkload, pods []corev1.Pod, outdated func(corev1.Pod) bo
 				specs, statuses = p.Spec.InitContainers, p.Status.InitContainerStatuses
 			}
 			si := slices.IndexFunc(specs, func(s corev1.Container) bool { return s.Name == ctr.Name })
-			if si < 0 {
-				continue
+			var image, digest string
+			if si >= 0 {
+				image = specs[si].Image
 			}
-			digest := ""
-			if st := slices.IndexFunc(statuses, func(s corev1.ContainerStatus) bool { return s.Name == ctr.Name }); st >= 0 {
+			if st := slices.IndexFunc(statuses, func(s corev1.ContainerStatus) bool { return s.Name == ctr.Name }); si >= 0 && st >= 0 {
 				digest = kube.ImageDigest(statuses[st].ImageID)
 			}
-			k := key{specs[si].Image, digest}
+			k := key{image, digest}
 			g := groups[k]
 			if g == nil {
 				g = &imageGroup{Image: k.image, Digest: k.digest}
@@ -350,14 +354,14 @@ func shortDigest(d string) string {
 func printImages(o *Options, w io.Writer, res *imagesResult) {
 	fmt.Fprintf(w, "Release %s/%s revision %d\n\n", res.Namespace, res.Release, res.Revision)
 	t := newTable(w)
-	// Rows are added directly: add() would turn the blank DECLARED and NOTES cells into dashes.
-	row := func(cols ...string) { t.rows = append(t.rows, cols) }
+	// addRaw: add() would turn the blank DECLARED and NOTES cells into dashes.
+	row := t.addRaw
 	row("WORKLOAD", "CONTAINER", "DECLARED", "RUNNING", "PODS", "NOTES")
 	var warnings []string
 	for _, wl := range res.Workloads {
 		id := wl.Kind + "/" + wl.Name
 		if wl.Warning != "" {
-			warnings = append(warnings, fmt.Sprintf("warning: %s: %s", id, wl.Warning))
+			warnings = append(warnings, fmt.Sprintf("%s %s: %s", o.paint("warning:", yellow), id, wl.Warning))
 		}
 		if wl.Status != kube.StatusPresent {
 			note := wl.Status
@@ -384,6 +388,9 @@ func printImages(o *Options, w io.Writer, res *imagesResult) {
 				image, pods := "-", "0"
 				if g.Pods > 0 {
 					image, pods = g.Image, strconv.Itoa(g.Pods)
+					if image == "" {
+						image = "(missing)"
+					}
 					if g.Digest != "" {
 						image += "@" + shortDigest(g.Digest)
 					}
@@ -410,7 +417,7 @@ func printImages(o *Options, w io.Writer, res *imagesResult) {
 	if len(warnings) > 0 {
 		fmt.Fprintln(w)
 		for _, s := range warnings {
-			fmt.Fprintln(w, o.paint(s, yellow))
+			fmt.Fprintln(w, s)
 		}
 	}
 }

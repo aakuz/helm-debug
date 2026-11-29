@@ -1068,3 +1068,349 @@ func TestImagesHumanInitZeroPodsAndWarning(t *testing.T) {
 		t.Errorf("warnings go after the table:\n%s", out)
 	}
 }
+
+// imgFixPhasePod adds a pod in prod in the given phase; containers of a Succeeded or Failed pod are terminated.
+func imgFixPhasePod(c *cluster, name, phase string, labels map[string]any, init, ctrs []imgFixCtr) {
+	c.t.Helper()
+	statuses := func(cs []imgFixCtr) []any {
+		l := imgFixStatusList(cs)
+		if phase == "Succeeded" || phase == "Failed" {
+			exit := int64(0)
+			if phase == "Failed" {
+				exit = 137
+			}
+			for _, it := range l {
+				m := it.(map[string]any)
+				m["ready"] = false
+				m["state"] = map[string]any{"terminated": map[string]any{"exitCode": exit, "reason": phase}}
+			}
+		}
+		return l
+	}
+	spec := map[string]any{"containers": imgFixSpecList(ctrs)}
+	status := map[string]any{"phase": phase, "containerStatuses": statuses(ctrs)}
+	if phase == "Failed" {
+		status["reason"] = "Evicted"
+	}
+	if len(init) > 0 {
+		spec["initContainers"] = imgFixSpecList(init)
+		status["initContainerStatuses"] = statuses(init)
+	}
+	c.yaml(imgFixMarshal(c.t, map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": name, "namespace": "prod", "labels": labels},
+		"spec":     spec,
+		"status":   status,
+	}))
+}
+
+// TestImagesPodWithoutDeclaredContainer: a pod of the workload that lacks a declared container is not dropped,
+// it is a running group with no image and no digest, a mismatch.
+func TestImagesPodWithoutDeclaredContainer(t *testing.T) {
+	t.Parallel()
+	app2Doc := func(t *testing.T) []string {
+		return []string{imgFixDoc(t, "Deployment", "api", nil, []imgFixCtr{{name: "app2", image: "nginx:1.26"}})}
+	}
+	initDoc := func(t *testing.T) []string {
+		return []string{imgFixDoc(t, "Deployment", "api",
+			[]imgFixCtr{{name: "migrate", image: "busybox:1.36"}},
+			[]imgFixCtr{{name: "app", image: "nginx:1.25"}})}
+	}
+	// twoRS adds the live Deployment api with ReplicaSets h1 (revision 1) and h2 (revision 2, newest).
+	twoRS := func(c *cluster) {
+		imgFixLive(c, "Deployment", "api", imgFixApp("api"), nil)
+		imgFixRS(c, "api-h1", "api", "api", "h1", "1")
+		imgFixRS(c, "api-h2", "api", "api", "h2", "2")
+	}
+	tests := []struct {
+		name  string
+		docs  func(t *testing.T) []string
+		setup func(c *cluster)
+		check func(t *testing.T, res imgFixResult)
+	}{
+		{
+			name: "container missing from an outdated pod",
+			docs: app2Doc,
+			setup: func(c *cluster) {
+				twoRS(c)
+				imgFixPod(c, "api-1", imgFixHashed("api", "h1"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+			},
+			check: func(t *testing.T, res imgFixResult) {
+				_, ctr := imgFixOnly(t, res)
+				if ctr.Name != "app2" || !ctr.Mismatch {
+					t.Errorf("container = %+v, want app2 with a mismatch", ctr)
+				}
+				imgFixWantRunning(t, ctr, imgFixGroup{Pods: 1, Outdated: 1, Mismatch: true})
+			},
+		},
+		{
+			name: "container missing from a pod on the newest replicaset",
+			docs: app2Doc,
+			setup: func(c *cluster) {
+				twoRS(c)
+				imgFixPod(c, "api-1", imgFixHashed("api", "h2"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+			},
+			check: func(t *testing.T, res imgFixResult) {
+				_, ctr := imgFixOnly(t, res)
+				if !ctr.Mismatch {
+					t.Errorf("container = %+v, want a mismatch", ctr)
+				}
+				imgFixWantRunning(t, ctr, imgFixGroup{Pods: 1, Mismatch: true})
+			},
+		},
+		{
+			name: "missing pods group apart from pods running the container",
+			docs: app2Doc,
+			setup: func(c *cluster) {
+				twoRS(c)
+				imgFixPod(c, "api-1", imgFixHashed("api", "h2"), nil, []imgFixCtr{imgFixC("app2", "nginx:1.26", imgFixDigestA)})
+				imgFixPod(c, "api-2", imgFixHashed("api", "h2"), nil, []imgFixCtr{imgFixC("app2", "nginx:1.26", imgFixDigestA)})
+				imgFixPod(c, "api-3", imgFixHashed("api", "h1"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestB)})
+			},
+			check: func(t *testing.T, res imgFixResult) {
+				_, ctr := imgFixOnly(t, res)
+				if !ctr.Mismatch {
+					t.Errorf("container = %+v, want a mismatch", ctr)
+				}
+				imgFixWantRunning(t, ctr,
+					imgFixGroup{Image: "nginx:1.26", Digest: imgFixDigestA, Pods: 2},
+					imgFixGroup{Pods: 1, Outdated: 1, Mismatch: true})
+			},
+		},
+		{
+			name: "init container missing from a pod",
+			docs: initDoc,
+			setup: func(c *cluster) {
+				twoRS(c)
+				imgFixPod(c, "api-1", imgFixHashed("api", "h1"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+			},
+			check: func(t *testing.T, res imgFixResult) {
+				if len(res.Workloads) != 1 || len(res.Workloads[0].Containers) != 2 {
+					t.Fatalf("want one workload with two containers, got %+v", res.Workloads)
+				}
+				initC, app := res.Workloads[0].Containers[0], res.Workloads[0].Containers[1]
+				if initC.Name != "migrate" || !initC.Init || !initC.Mismatch {
+					t.Errorf("init container = %+v, want migrate with a mismatch", initC)
+				}
+				imgFixWantRunning(t, initC, imgFixGroup{Pods: 1, Outdated: 1, Mismatch: true})
+				if app.Mismatch {
+					t.Errorf("container = %+v, want no mismatch", app)
+				}
+				imgFixWantRunning(t, app, imgFixGroup{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1, Outdated: 1})
+			},
+		},
+		{
+			name: "init container declared as a regular container in the pod is missing",
+			docs: initDoc,
+			setup: func(c *cluster) {
+				twoRS(c)
+				imgFixPod(c, "api-1", imgFixHashed("api", "h2"), nil, []imgFixCtr{
+					imgFixC("migrate", "busybox:1.36", imgFixDigestB), imgFixC("app", "nginx:1.25", imgFixDigestA)})
+			},
+			check: func(t *testing.T, res imgFixResult) {
+				if len(res.Workloads) != 1 || len(res.Workloads[0].Containers) != 2 {
+					t.Fatalf("want one workload with two containers, got %+v", res.Workloads)
+				}
+				initC := res.Workloads[0].Containers[0]
+				if !initC.Init || !initC.Mismatch {
+					t.Errorf("init container = %+v, want a mismatch", initC)
+				}
+				imgFixWantRunning(t, initC, imgFixGroup{Pods: 1, Mismatch: true})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := imgFixCluster(t, tt.docs(t)...)
+			tt.setup(c)
+			out, err := run(t, c, "prod", "images", "api", "-o", "json")
+			wantProblems(t, err, true)
+			tt.check(t, imgFixDecode(t, out))
+		})
+	}
+}
+
+func TestImagesHumanMissingContainer(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		init []imgFixCtr
+		ctrs []imgFixCtr
+		want string
+	}{
+		{
+			name: "container",
+			ctrs: []imgFixCtr{{name: "app2", image: "nginx:1.26"}},
+			want: `^Deployment/api\s+app2\s+nginx:1\.26\s+\(missing\)\s+1\s+.*mismatch`,
+		},
+		{
+			name: "init container",
+			init: []imgFixCtr{{name: "migrate", image: "busybox:1.36"}},
+			ctrs: []imgFixCtr{{name: "app", image: "nginx:1.25"}},
+			want: `^Deployment/api\s+migrate \(init\)\s+busybox:1\.36\s+\(missing\)\s+1\s+.*mismatch`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := imgFixCluster(t, imgFixDoc(t, "Deployment", "api", tt.init, tt.ctrs))
+			imgFixLive(c, "Deployment", "api", imgFixApp("api"), nil)
+			imgFixRS(c, "api-h1", "api", "api", "h1", "1")
+			imgFixPod(c, "api-1", imgFixHashed("api", "h1"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+			out, err := run(t, c, "prod", "images", "api")
+			wantProblems(t, err, true)
+			if imgFixLineIndex(strings.Split(out, "\n"), regexp.MustCompile(tt.want)) < 0 {
+				t.Errorf("no line matches %s in:\n%s", tt.want, out)
+			}
+		})
+	}
+}
+
+// TestImagesFinishedPods: Succeeded and Failed pods (e.g. evicted pods of an old ReplicaSet) are ignored for
+// controllers that keep pods running; for Job and Pod a finished pod is the result and still counts.
+func TestImagesFinishedPods(t *testing.T) {
+	t.Parallel()
+	apiDoc := func(t *testing.T) []string {
+		return []string{imgFixDoc(t, "Deployment", "api", nil, []imgFixCtr{{name: "app", image: "nginx:1.25"}})}
+	}
+	// liveAPI adds the live Deployment api with ReplicaSets old (revision 1) and new (revision 2) and one
+	// running pod of the new one.
+	liveAPI := func(c *cluster) {
+		imgFixLive(c, "Deployment", "api", imgFixApp("api"), nil)
+		imgFixRS(c, "api-old", "api", "api", "old", "1")
+		imgFixRS(c, "api-new", "api", "api", "new", "2")
+		imgFixPod(c, "api-a", imgFixHashed("api", "new"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+	}
+	tests := []struct {
+		name     string
+		docs     func(t *testing.T) []string
+		setup    func(c *cluster)
+		problems bool
+		want     []imgFixGroup
+	}{
+		{
+			name: "deployment ignores evicted and succeeded pods of an old replicaset",
+			docs: apiDoc,
+			setup: func(c *cluster) {
+				liveAPI(c)
+				imgFixPhasePod(c, "api-x", "Failed", imgFixHashed("api", "old"), nil, []imgFixCtr{imgFixC("app", "nginx:1.24", imgFixDigestB)})
+				imgFixPhasePod(c, "api-y", "Succeeded", imgFixHashed("api", "old"), nil, []imgFixCtr{imgFixC("app", "nginx:1.24", imgFixDigestB)})
+			},
+			want: []imgFixGroup{{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "deployment ignores a finished pod of the newest replicaset",
+			docs: apiDoc,
+			setup: func(c *cluster) {
+				liveAPI(c)
+				imgFixPhasePod(c, "api-x", "Failed", imgFixHashed("api", "new"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+			},
+			want: []imgFixGroup{{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "deployment does not report a container missing from a finished pod",
+			docs: apiDoc,
+			setup: func(c *cluster) {
+				liveAPI(c)
+				imgFixPhasePod(c, "api-x", "Failed", imgFixHashed("api", "old"), nil, []imgFixCtr{imgFixC("legacy", "legacy:1", imgFixDigestB)})
+			},
+			want: []imgFixGroup{{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "deployment with only finished pods has no running groups",
+			docs: apiDoc,
+			setup: func(c *cluster) {
+				imgFixLive(c, "Deployment", "api", imgFixApp("api"), nil)
+				imgFixRS(c, "api-new", "api", "api", "new", "1")
+				imgFixPhasePod(c, "api-x", "Failed", imgFixHashed("api", "new"), nil, []imgFixCtr{imgFixC("app", "nginx:1.24", imgFixDigestB)})
+			},
+			want: []imgFixGroup{},
+		},
+		{
+			name: "statefulset ignores finished pods",
+			docs: func(t *testing.T) []string {
+				return []string{imgFixDoc(t, "StatefulSet", "api", nil, []imgFixCtr{{name: "app", image: "nginx:1.25"}})}
+			},
+			setup: func(c *cluster) {
+				imgFixLive(c, "StatefulSet", "api", imgFixApp("api"), map[string]any{"updateRevision": "api-2"})
+				imgFixPod(c, "api-0", imgFixSTSPod("api", "api-2"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+				imgFixPhasePod(c, "api-x", "Failed", imgFixSTSPod("api", "api-1"), nil, []imgFixCtr{imgFixC("app", "nginx:1.24", imgFixDigestB)})
+			},
+			want: []imgFixGroup{{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "daemonset ignores finished pods",
+			docs: func(t *testing.T) []string {
+				return []string{imgFixDoc(t, "DaemonSet", "api", nil, []imgFixCtr{{name: "app", image: "nginx:1.25"}})}
+			},
+			setup: func(c *cluster) {
+				imgFixLive(c, "DaemonSet", "api", imgFixApp("api"), nil)
+				imgFixPod(c, "api-a", imgFixApp("api"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+				imgFixPhasePod(c, "api-x", "Failed", imgFixApp("api"), nil, []imgFixCtr{imgFixC("app", "nginx:1.24", imgFixDigestB)})
+			},
+			want: []imgFixGroup{{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "replicaset ignores finished pods",
+			docs: func(t *testing.T) []string {
+				return []string{imgFixDoc(t, "ReplicaSet", "api", nil, []imgFixCtr{{name: "app", image: "nginx:1.25"}})}
+			},
+			setup: func(c *cluster) {
+				imgFixLive(c, "ReplicaSet", "api", imgFixApp("api"), nil)
+				imgFixPod(c, "api-a", imgFixApp("api"), nil, []imgFixCtr{imgFixC("app", "nginx:1.25", imgFixDigestA)})
+				imgFixPhasePod(c, "api-x", "Succeeded", imgFixApp("api"), nil, []imgFixCtr{imgFixC("app", "nginx:1.24", imgFixDigestB)})
+			},
+			want: []imgFixGroup{{Image: "nginx:1.25", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "job counts a completed pod",
+			docs: func(t *testing.T) []string {
+				return []string{imgFixDoc(t, "Job", "api", nil, []imgFixCtr{{name: "app", image: "migrate:3"}})}
+			},
+			setup: func(c *cluster) {
+				sel := map[string]any{"batch.kubernetes.io/controller-uid": "u1"}
+				imgFixLive(c, "Job", "api", sel, nil)
+				imgFixPhasePod(c, "api-x", "Succeeded", sel, nil, []imgFixCtr{imgFixC("app", "migrate:3", imgFixDigestA)})
+			},
+			want: []imgFixGroup{{Image: "migrate:3", Digest: imgFixDigestA, Pods: 1}},
+		},
+		{
+			name: "job counts a failed pod with another image",
+			docs: func(t *testing.T) []string {
+				return []string{imgFixDoc(t, "Job", "api", nil, []imgFixCtr{{name: "app", image: "migrate:3"}})}
+			},
+			setup: func(c *cluster) {
+				sel := map[string]any{"batch.kubernetes.io/controller-uid": "u1"}
+				imgFixLive(c, "Job", "api", sel, nil)
+				imgFixPhasePod(c, "api-x", "Failed", sel, nil, []imgFixCtr{imgFixC("app", "migrate:2", imgFixDigestB)})
+			},
+			problems: true,
+			want:     []imgFixGroup{{Image: "migrate:2", Digest: imgFixDigestB, Pods: 1, Mismatch: true}},
+		},
+		{
+			name: "pod kind counts its completed pod",
+			docs: func(t *testing.T) []string {
+				return []string{imgFixDoc(t, "Pod", "api", nil, []imgFixCtr{{name: "app", image: "busybox:1.36"}})}
+			},
+			setup: func(c *cluster) {
+				imgFixPhasePod(c, "api", "Succeeded", imgFixApp("api"), nil, []imgFixCtr{imgFixC("app", "busybox:1.36", imgFixDigestA)})
+			},
+			want: []imgFixGroup{{Image: "busybox:1.36", Digest: imgFixDigestA, Pods: 1}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := imgFixCluster(t, tt.docs(t)...)
+			tt.setup(c)
+			out, err := run(t, c, "prod", "images", "api", "-o", "json")
+			wantProblems(t, err, tt.problems)
+			w, ctr := imgFixOnly(t, imgFixDecode(t, out))
+			if w.Status != "present" || ctr.Mismatch != tt.problems {
+				t.Errorf("workload = %+v, want present with container mismatch = %v", w, tt.problems)
+			}
+			imgFixWantRunning(t, ctr, tt.want...)
+		})
+	}
+}

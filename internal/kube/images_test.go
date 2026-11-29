@@ -40,6 +40,12 @@ func TestNormalizeImage(t *testing.T) {
 		{"digest only gets no tag", "nginx@" + digestA, "docker.io/library/nginx@" + digestA},
 		{"tag and digest", "nginx:1.25@" + digestA, "docker.io/library/nginx:1.25@" + digestA},
 		{"registry with port and digest", "reg:5000/a/b@" + digestA, "reg:5000/a/b@" + digestA},
+		{"registry host is lower-cased", "GCR.io/a/b:1", "gcr.io/a/b:1"},
+		{"upper-case docker.io is docker hub", "Docker.io/nginx", "docker.io/library/nginx:latest"},
+		{"upper-case index.docker.io collapses to docker.io", "INDEX.docker.io/library/nginx:1.25", "docker.io/library/nginx:1.25"},
+		{"registry with port is lower-cased", "Reg.Example:5000/a/b:1", "reg.example:5000/a/b:1"},
+		{"repository path case is kept", "gcr.io/A/b:1", "gcr.io/A/b:1"},
+		{"tag case is kept", "gcr.io/a/b:V1", "gcr.io/a/b:V1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,6 +73,8 @@ func TestNormalizeImageEquivalence(t *testing.T) {
 		{"reg:5000/a/b:1", "reg/a/b:1", false},
 		{"nginx@" + digestA, "nginx@" + digestB, false},
 		{"nginx:1.25@" + digestA, "nginx:1.25", false},
+		{"GCR.io/a/b:1", "gcr.io/a/b:1", true},
+		{"gcr.io/A/b:1", "gcr.io/a/b:1", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.a+" vs "+tt.b, func(t *testing.T) {

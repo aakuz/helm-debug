@@ -907,12 +907,16 @@ DaemonSet/agent   -          -                   -                              
 
 `images RELEASE [--revision N]` compares the containers and init containers declared by a release revision
 (hooks excluded) with the images the pods of the live workloads run. Deployments, StatefulSets, DaemonSets,
-ReplicaSets, Jobs and Pods are checked; CronJobs are not, since their pods belong to Jobs created later. Running
-pods are grouped by the image in the pod spec and the digest from `imageID`, one line per group with its pod count.
-Images are compared after normalisation: `nginx:1.25` equals `docker.io/library/nginx:1.25`, and no tag means
-`latest`. A group is a mismatch when its image differs from the declared one, or when the declared image pins a
-digest (`@sha256:…`) and the running digest differs. A pod is not rolled out when a StatefulSet pod's
-`controller-revision-hash` is not the StatefulSet's `updateRevision`, or a Deployment pod's `pod-template-hash`
+ReplicaSets, Jobs and Pods are checked; CronJobs are not, since their pods belong to Jobs created later. Pods in
+phase Succeeded or Failed (e.g. evicted pods of an old ReplicaSet) are ignored for Deployments, StatefulSets,
+DaemonSets and ReplicaSets; Jobs and bare Pods still count them. Running pods are grouped by the image in the pod
+spec and the digest from `imageID`, one line per group with its pod count. A pod that lacks a declared container
+(e.g. one added in the new revision while old pods still run) is counted as `(missing)` and is a mismatch.
+Images are compared after normalisation: `nginx:1.25` equals `docker.io/library/nginx:1.25`, no tag means
+`latest`, and the registry host is compared case-insensitively. A group is a mismatch when its image differs from
+the declared one, or when the declared image pins a digest (`@sha256:…`) and the running digest differs.
+A pod is not rolled out when a StatefulSet pod's `controller-revision-hash` is not the StatefulSet's
+`updateRevision`, or a Deployment pod's `pod-template-hash`
 is not that of the Deployment's newest ReplicaSet. DaemonSets, ReplicaSets, Jobs and bare Pods are not checked for this.
 `latest tag`, `no tag` and `digests differ` (one tag running with two digests) are flagged in NOTES only and
 do not change the exit code. `-o json|yaml` prints the same data per container and group.

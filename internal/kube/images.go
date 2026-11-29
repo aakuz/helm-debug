@@ -33,12 +33,13 @@ func splitImage(ref string) (name, tag, digest string) {
 }
 
 // NormalizeImage returns the canonical registry/repo[:tag][@digest] form of an image reference, so that
-// references that name the same image compare equal. A reference with neither tag nor digest means :latest.
+// references that name the same image compare equal. The registry host is case-insensitive and lower-cased;
+// the repository path and the tag are case-sensitive and kept as they are. A reference with neither tag nor digest means :latest.
 func NormalizeImage(ref string) string {
 	name, tag, digest := splitImage(ref)
 	registry, repo := "docker.io", name
 	if first, rest, ok := strings.Cut(name, "/"); ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
-		registry, repo = first, rest
+		registry, repo = strings.ToLower(first), rest
 	}
 	switch registry {
 	case "index.docker.io", "registry-1.docker.io":

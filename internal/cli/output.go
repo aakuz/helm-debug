@@ -106,6 +106,9 @@ func (t *table) add(cols ...string) {
 	t.rows = append(t.rows, cols)
 }
 
+// addRaw adds a row as it is: unlike add, it keeps empty cells blank instead of turning them into "-".
+func (t *table) addRaw(cols ...string) { t.rows = append(t.rows, cols) }
+
 func (t *table) flush() {
 	var widths []int
 	for _, r := range t.rows {
