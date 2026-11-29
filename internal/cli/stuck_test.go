@@ -75,7 +75,7 @@ func TestStuckNewStates(t *testing.T) {
 	}{
 		{
 			name: "uninstalling latest revision",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				c.release("app", "prod", 1, common.StatusSuperseded, simpleManifest)
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 2, common.StatusUninstalling, ago(9*time.Hour), ago(time.Hour)))
 			},
@@ -84,7 +84,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalling deleted recently is hidden by the default older-than",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalling, ago(9*time.Hour), ago(time.Minute)))
 			},
 			problems: false,
@@ -92,7 +92,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalling deleted recently is shown with older-than 0s",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalling, ago(9*time.Hour), ago(time.Minute)))
 			},
 			args:     []string{"--older-than", "0s"},
@@ -101,7 +101,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalling exactly older-than old is shown",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalling, ago(9*time.Hour), ago(time.Hour)))
 			},
 			args:     []string{"--older-than", "1h"},
@@ -110,7 +110,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalling deleted 1h ago is hidden by older-than 2h",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalling, ago(9*time.Hour), ago(time.Hour)))
 			},
 			args:     []string{"--older-than", "2h"},
@@ -119,7 +119,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalling without deletion time ages from last deployed",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalling, ago(9*time.Hour), time.Time{}))
 			},
 			problems: true,
@@ -127,7 +127,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalling without deletion time deployed recently is hidden",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalling, ago(time.Minute), time.Time{}))
 			},
 			problems: false,
@@ -154,7 +154,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "uninstalled with kept history deletes the secret records",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				writeRecord(t, c, "prod", stuckRecord("app", "prod", 1, common.StatusUninstalled, ago(9*time.Hour), ago(time.Hour)))
 			},
 			problems: true,
@@ -220,7 +220,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "deployed revision without status label is found in history",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				c.release("app", "prod", 1, common.StatusDeployed, simpleManifest)
 				c.release("app", "prod", 2, common.StatusFailed, simpleManifest)
 				stripStatusLabel(t, c, "prod", "app", 1)
@@ -230,7 +230,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "failed latest without status label next to a deployed revision",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				c.release("app", "prod", 1, common.StatusDeployed, simpleManifest)
 				c.release("app", "prod", 2, common.StatusFailed, simpleManifest)
 				stripStatusLabel(t, c, "prod", "app", 2)
@@ -240,7 +240,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "failed revisions without status labels are reported",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				c.release("app", "prod", 1, common.StatusFailed, simpleManifest)
 				c.release("app", "prod", 2, common.StatusFailed, simpleManifest)
 				stripStatusLabel(t, c, "prod", "app", 1)
@@ -251,7 +251,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "superseded revision without status label is used for the rollback",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				c.release("app", "prod", 1, common.StatusSuperseded, simpleManifest)
 				c.release("app", "prod", 2, common.StatusFailed, simpleManifest)
 				stripStatusLabel(t, c, "prod", "app", 1)
@@ -271,7 +271,7 @@ func TestStuckNewStates(t *testing.T) {
 		},
 		{
 			name: "mixed states are sorted by namespace and release",
-			setup: func(_ *testing.T, c *cluster) {
+			setup: func(t *testing.T, c *cluster) {
 				c.release("c", "prod", 1, common.StatusFailed, simpleManifest)
 				writeRecord(t, c, "prod", stuckRecord("b", "prod", 1, common.StatusUninstalling, ago(9*time.Hour), ago(time.Hour)))
 				c.release("a", "prod", 1, common.StatusPendingUpgrade, simpleManifest)

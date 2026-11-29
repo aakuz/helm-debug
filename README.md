@@ -462,7 +462,7 @@ dev        fresh    1         pending-install       9h   helm uninstall fresh -n
 prod       backend  3         pending-upgrade       7h   helm rollback backend 2 -n prod
 prod       cache    4         uninstalling          2h   helm uninstall cache -n prod
 prod       search   3         no-deployed-revision  1d   helm rollback search 2 -n prod
-prod       legacy   5         no-deployed-revision  3d   kubectl delete secret -n prod -l owner=helm,name=legacy
+prod       legacy   1         no-deployed-revision  3d   kubectl delete secret -n prod -l owner=helm,name=legacy
 ```
 
 `stuck` checks the latest revision of every release and reports these states:
@@ -475,12 +475,14 @@ prod       legacy   5         no-deployed-revision  3d   kubectl delete secret -
 - `no-deployed-revision`: no revision of the release is `deployed`, so `helm upgrade` fails with
   `has no deployed releases`. Nothing is running, so this state is reported at any age. The fix is the first
   of these that applies:
-  1. A `superseded` revision exists: `helm rollback NAME REV -n NS` to the highest one. Rollback restores a
-     deployed revision, so `helm upgrade` works again, and the objects of that revision stay.
-  2. The latest revision is `uninstalled` (the release was uninstalled with `--keep-history`): delete the kept
-     records with `kubectl delete secret -n STORAGE_NS -l owner=helm,name=NAME` (or `configmap` with
-     `--storage configmap`). Helm then forgets the release and its objects stay in the cluster unmanaged; check
-     them with `helm-debug lost-found`. `STORAGE_NS` is the namespace where the records are stored, which can
+  1. A `superseded` revision exists: `helm rollback NAME REV -n NS` to the highest one. Rollback restores that
+     revision's config, which may be older than the one that last ran, so `helm upgrade` works again.
+  2. The latest revision is `uninstalled` (the release was uninstalled with `--keep-history`): `helm uninstall
+     --keep-history` already deleted the release's objects, and only objects annotated `helm.sh/resource-policy: keep`
+     survive. Deleting the kept records only drops the stored history so the name can be reused. Delete them with
+     `helm uninstall NAME -n NS`, or with `kubectl delete secret -n STORAGE_NS -l owner=helm,name=NAME` (or
+     `configmap` with `--storage configmap`). Only `resource-policy: keep` leftovers need `helm-debug lost-found`.
+     `STORAGE_NS` is the namespace where the records are stored, which can
      differ from the release namespace.
   3. Otherwise, for example when every revision failed: `helm uninstall NAME -n NS`, which removes the release
      and the objects it manages.

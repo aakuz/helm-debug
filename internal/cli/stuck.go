@@ -50,11 +50,17 @@ of them. Nothing is changed. Three states are reported:
       No revision of the release is deployed (all failed, or the history was kept
       by an uninstall), so helm upgrade fails. The fix is chosen in this order:
         1. helm rollback NAME REV, to the highest superseded revision. This
-           restores a deployed revision so helm upgrade works again.
+           restores a deployed revision so helm upgrade works again. It restores
+           the config of that superseded revision, which may be older than the
+           last one that ran.
         2. For a release uninstalled with --keep-history: a kubectl delete of its
-           records (secret or configmap, as the storage driver). This forgets the
-           release without touching its objects; they stay, unmanaged (check with
-           helm-debug lost-found).
+           records (secret or configmap, as the storage driver). This only drops
+           the stored history so the name can be reused cleanly. The objects are
+           already gone, because Helm deletes them on uninstall even with
+           --keep-history; only objects with helm.sh/resource-policy: keep
+           survive, so check those with helm-debug lost-found after deleting the
+           records. helm uninstall NAME on an already uninstalled release purges
+           the same records.
         3. Otherwise helm uninstall, which removes the release and its objects.
 
 --older-than applies to pending and uninstalling releases (no-deployed-revision
@@ -120,6 +126,8 @@ Exits with code 2 when stuck releases are found.`,
 						Fix: fmt.Sprintf("helm uninstall %s -n %s", rel.Name, rel.Namespace),
 					}
 				default:
+					// Every other latest status (deployed, superseded, failed, uninstalled, unknown) is checked
+					// for a deployed revision by noDeployedRow, which returns nil when one exists.
 					rows[i] = noDeployedRow(c.Store, rel, groups[refs[i].Namespace+"/"+refs[i].Release])
 				}
 			})
@@ -164,6 +172,8 @@ func noDeployedRow(store *helm.Store, rel *rspb.Release, refs []helm.Ref) *stuck
 	if needHistory {
 		if hist, err := store.History(rel.Name, storageNs); err == nil {
 			rels = hist
+		} else {
+			slog.Debug("cannot load release history", "namespace", storageNs, "release", rel.Name, "error", err)
 		}
 		for _, r := range rels {
 			if r.Info != nil && r.Info.Status == common.StatusDeployed {

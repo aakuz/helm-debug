@@ -372,7 +372,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 |---|---|---|
 | 488–492 | Why `has no deployed releases`; all revisions failed; after `--keep-history`; recovery? | ✅ `stuck -A` reports `no-deployed-revision` and picks the fix: rollback to the highest superseded revision, else delete the kept records, else uninstall; `history REL` shows the statuses |
 | 493 | Rollback to a superseded revision? | ✅ yes; `history` lists them, `stuck` suggests them |
-| 494 | When to delete the metadata and reinstall? | 🟡 `stuck` prints the fix and its trade-off (deleting kept records forgets the release, objects stay unmanaged); back up with #55 |
+| 494 | When to delete the metadata and reinstall? | 🟡 `stuck` prints the fix and its trade-off: `--keep-history` already deleted the objects, and deleting the kept records only drops the stored history so the name can be reused (only `resource-policy: keep` leftovers remain, `lost-found`); back up with #55 |
 
 ## 29. Chart version vs appVersion
 
