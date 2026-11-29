@@ -1126,7 +1126,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `images` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the workloads, `list` on pods and replicasets in their namespaces (a failed ReplicaSet list only drops the not-rolled-out check) |
 | `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace |
 | `argo resources` | `get` on applications.argoproj.io in the Application namespace, `get` on every tracked object |
-| `snapshot` | The union of the commands it runs (`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status`, `argo resources`), plus `get` on the release records (Secrets or ConfigMaps), `list` on events in the release namespaces, `get` and `list` on pods and `get` on `pods/log`, and optional `create` on selfsubjectreviews (authentication.k8s.io): without it `user` and `groups` are left out of `meta.json` |
+| `snapshot` | The union of the commands it runs (`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status`, `argo resources`), plus `list` on the release records (Secrets or ConfigMaps, selected by label) in the release namespace, `list` on events and jobs (for CronJob pods) in the release namespaces, `get` and `list` on pods and `get` on `pods/log`, and optional `create` on selfsubjectreviews (authentication.k8s.io): without it `user` and `groups` are left out of `meta.json` |
 
 ## Development
 
