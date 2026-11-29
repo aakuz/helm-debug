@@ -1,0 +1,9 @@
+Release prod/api revision 1
+
+WORKLOAD         CONTAINER  DECLARED      RUNNING                           PODS  NOTES
+DaemonSet/agent  -          -             -                                 -     absent
+Deployment/api   app        nginx:1.25    nginx:1.25@sha256:0123456789ab    3
+Deployment/api   app                      nginx:1.24@sha256:ba9876543210    1     mismatch, 1 not rolled out
+Deployment/web   app        nginx:latest  nginx:latest@sha256:aaaaaaaaaaaa  2     digests differ, latest tag
+Deployment/web   app                      nginx:latest@sha256:bbbbbbbbbbbb  1
+StatefulSet/db   pg         postgres      postgres@sha256:aaaaaaaaaaaa      2     no tag

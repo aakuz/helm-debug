@@ -17,6 +17,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`history`** – revisions with status, chart/app version and the stored failure reason; without a release name, a newest-first timeline of all releases in a namespace or the cluster.
 - **`stuck`** – releases stuck in `pending-install/upgrade/rollback` and the command that unlocks them.
 - **`health`** – readiness of the objects `helm --wait` waits for (workloads, Pods, PVCs, LoadBalancer Services, and Jobs with `--wait-for-jobs`), what is still waiting, crashing pods and recent warning events.
+- **`images`** – declared images of a release revision compared with the images and digests the running pods use, and pods that are not on the latest template yet.
 - **`lost-found`** – objects that claim a Helm release which no longer exists in the cluster.
 - **`hooks`** – hooks of a release revision (event, weight, delete policy, last run), leftover hook Jobs and Pods, running hooks, warning events and logs of hook pods.
 - **`list`** – releases with their latest revision, status and chart, like `helm list`.
@@ -891,6 +892,34 @@ Logs of backend-aaa (container main, previous run, new lines):
 ...
 ```
 
+### images
+
+```console
+$ helm-debug images api -n prod
+Release prod/api revision 3
+
+WORKLOAD          CONTAINER  DECLARED            RUNNING                          PODS  NOTES
+Deployment/api    app        nginx:1.25          nginx:1.25@sha256:0123456789ab   3
+Deployment/api    app                            nginx:1.24@sha256:ba9876543210   1     mismatch, 1 not rolled out
+StatefulSet/db    pg         postgres            postgres@sha256:aaaaaaaaaaaa     2     no tag
+DaemonSet/agent   -          -                   -                                -     absent
+```
+
+`images RELEASE [--revision N]` compares the containers and init containers declared by a release revision
+(hooks excluded) with the images the pods of the live workloads run. Deployments, StatefulSets, DaemonSets,
+ReplicaSets, Jobs and Pods are checked; CronJobs are not, since their pods belong to Jobs created later. Running
+pods are grouped by the image in the pod spec and the digest from `imageID`, one line per group with its pod count.
+Images are compared after normalisation: `nginx:1.25` equals `docker.io/library/nginx:1.25`, and no tag means
+`latest`. A group is a mismatch when its image differs from the declared one, or when the declared image pins a
+digest (`@sha256:…`) and the running digest differs. A pod is not rolled out when a StatefulSet pod's
+`controller-revision-hash` is not the StatefulSet's `updateRevision`, or a Deployment pod's `pod-template-hash`
+is not that of the Deployment's newest ReplicaSet. DaemonSets, ReplicaSets, Jobs and bare Pods are not checked for this.
+`latest tag`, `no tag` and `digests differ` (one tag running with two digests) are flagged in NOTES only and
+do not change the exit code. `-o json|yaml` prints the same data per container and group.
+
+Exit code 2 when a workload is absent or cannot be read, a container's image mismatches, or a pod is not rolled
+out. Errors such as an unknown release or a bad revision exit with 1.
+
 ### argo resources
 
 `argo resources APP -n NS` reads the ArgoCD Application `APP` (`argoproj.io`) from namespace `-n`, usually
@@ -944,7 +973,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 |---|---|
 | 0 | No problems (`diff` always exits 0 when it succeeds) |
 | 1 | Execution error (no access, release not found, bad flags, …) |
-| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), HelmRelease not Ready or its latest revision failed/pending or no records (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
+| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), HelmRelease not Ready or its latest revision failed/pending or no records (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
 
@@ -968,6 +997,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `deprecated` | `get`/`list` on secrets (or configmaps) in the release namespace, API discovery (and `get` on `/version` unless `--target-version` is given) |
 | `audit` | `list` on secrets (or configmaps) in the namespace, or cluster-wide with `-A`, and `get` on the objects of every latest revision |
 | `health` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the Deployments and StatefulSets, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` or `--all-logs` |
+| `images` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the workloads, `list` on pods and replicasets in their namespaces (a failed ReplicaSet list only drops the not-rolled-out check) |
 | `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace |
 | `argo resources` | `get` on applications.argoproj.io in the Application namespace, `get` on every tracked object |
 
