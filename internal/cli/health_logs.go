@@ -89,18 +89,35 @@ func podReady(p corev1.Pod) bool {
 // readLogs reads the targets one by one: workloads are already read in parallel, so this keeps the
 // number of simultaneous log requests within --concurrency.
 func readLogs(cmd *cobra.Command, c *Clients, namespace string, targets []logTarget) []podLog {
+	return readLogsWhole(cmd, c, namespace, targets, false)
+}
+
+// readLogsWhole is readLogs that, with whole set, reads each log in full once and keeps every sanitised
+// line in podLog.full, so --logs-dir can save it while the printed lines stay the last t.lines.
+func readLogsWhole(cmd *cobra.Command, c *Clients, namespace string, targets []logTarget, whole bool) []podLog {
 	slices.SortFunc(targets, func(a, b logTarget) int {
 		return cmp.Or(strings.Compare(a.pod, b.pod), strings.Compare(a.container, b.container))
 	})
 	logs := make([]podLog, len(targets))
 	for i, t := range targets {
 		logs[i] = podLog{Pod: t.pod, Container: t.container, Previous: t.previous, id: t.id, restarts: t.restarts}
-		text, err := c.Logs(cmd.Context(), namespace, t.pod, t.container, int64(t.lines), t.previous)
+		tail := int64(t.lines)
+		if whole {
+			tail = 0
+		}
+		text, err := c.Logs(cmd.Context(), namespace, t.pod, t.container, tail, t.previous)
 		if err != nil {
 			logs[i].Error = cleanLine(err.Error())
 			continue
 		}
-		logs[i].Lines = sanitizeLog(text)
+		if !whole {
+			logs[i].Lines = sanitizeLog(text)
+			continue
+		}
+		logs[i].full = splitLog(text)
+		for _, l := range logs[i].full[max(0, len(logs[i].full)-t.lines):] {
+			logs[i].Lines = append(logs[i].Lines, cutLine(l))
+		}
 	}
 	return logs
 }

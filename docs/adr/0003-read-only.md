@@ -32,3 +32,5 @@ after the full output has been printed.
 - 2026-11-30: `can-i` creates SelfSubjectAccessReviews. The API server evaluates and answers them without
   persisting anything, so the read-only guarantee holds. It needs `create` on selfsubjectaccessreviews, which
   every authenticated user has by default, besides `get` and `list`.
+- 2026-12-01: `health --logs-dir` writes the logs it reads only to files in a local directory, never to the
+  cluster. The logs are read with GET on `pods/log`, as `--logs` reads them, so the read-only guarantee holds.
