@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -102,6 +103,29 @@ func readLogs(cmd *cobra.Command, c *Clients, namespace string, targets []logTar
 		logs[i].Lines = sanitizeLog(text)
 	}
 	return logs
+}
+
+// matchLogs returns the log lines that match any pattern, in the order of the workloads, logs and lines.
+// A line is listed once per container, however often it repeats. Matching the sanitised lines keeps
+// control sequences from hiding or faking a match. A log that could not be read has no lines to match.
+func matchLogs(workloads []workloadHealth, patterns []*regexp.Regexp) []logMatch {
+	var matches []logMatch
+	for _, w := range workloads {
+		for _, l := range w.Logs {
+			if l.Error != "" {
+				continue
+			}
+			for _, line := range l.Lines {
+				if !slices.ContainsFunc(patterns, func(re *regexp.Regexp) bool { return re.MatchString(line) }) {
+					continue
+				}
+				if m := (logMatch{Pod: l.Pod, Container: l.Container, Line: line}); !slices.Contains(matches, m) {
+					matches = append(matches, m)
+				}
+			}
+		}
+	}
+	return matches
 }
 
 // logKey identifies one stream of log lines: a container run of a pod. A restart starts a new stream,
