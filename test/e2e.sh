@@ -267,4 +267,29 @@ check "snapshot archive lists meta.json" sh -c "tar -tzf '$TMP/snap.tgz' | grep 
 check "snapshot archive has mode 600" test "$(mode "$TMP/snap.tgz")" = 600
 expect 1 "$BIN" snapshot demo -n "$NS" --output-dir "$TMP/snap"
 
+# Admission webhooks: a webhook on the ConfigMaps of the test namespace whose Service does not exist. Applied last,
+# after every Helm operation, so it cannot block one; helm-debug itself only reads.
+webhook() {
+  kubectl apply -f - <<EOF
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: {name: e2e-guard}
+webhooks:
+  - name: guard.e2e.example.com
+    failurePolicy: $1
+    sideEffects: None
+    admissionReviewVersions: [v1]
+    timeoutSeconds: 1
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $NS}}
+    rules: [{operations: [CREATE, UPDATE], apiGroups: [""], apiVersions: [v1], resources: [configmaps]}]
+    clientConfig: {service: {namespace: $NS, name: e2e-guard-missing}}
+EOF
+}
+expect_out 0 'No admission webhooks' "$BIN" webhooks demo -n "$NS"
+webhook Ignore
+expect_out 0 'e2e-guard/guard.e2e.example.com' "$BIN" webhooks demo -n "$NS"
+webhook Fail
+expect_out 2 'fails closed: service not found' "$BIN" webhooks demo -n "$NS"
+kubectl delete validatingwebhookconfiguration e2e-guard
+
 [ "$failures" = 0 ] && echo "e2e: all checks passed" || { echo "e2e: $failures check(s) failed"; exit 1; }

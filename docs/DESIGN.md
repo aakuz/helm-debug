@@ -273,6 +273,26 @@ moved on purpose, and the running image still matches the declared one, so the e
 mismatch, a digest-pinned image that runs another digest, an absent workload or an outdated pod is a problem
 (exit 2), because the running state differs from what the release declares.
 
+## Admission webhooks
+
+`webhooks` reads the validating and mutating webhook configurations and asks which of them intercept the
+release's objects. The matching is a pure function in `internal/kube`, unit-tested without a cluster; the
+command only gathers the inputs (configurations, objects, Namespace labels, Services, EndpointSlices). Rules,
+scope, `namespaceSelector` and `objectSelector` are evaluated the way the API server does, so the answer is
+the one the create, update or delete would get.
+
+The approximations are explicit rather than silent. `matchConditions` are CEL and are not evaluated: the
+webhook is assumed to match and the NOTE says so. The version is ignored unless `matchPolicy` is `Exact`,
+approximating equivalent versions. If a Namespace is not found (Helm has not created it yet), its labels are
+only `kubernetes.io/metadata.name` plus the labels of a Namespace object the release declares. A Forbidden on
+a Namespace, Service or EndpointSlice is assumed to match, with a note, so a read-only RBAC gap does not hide
+a webhook. Only the stored revision objects are checked; the live objects are not.
+
+A webhook fails closed when its failure policy is `Fail` and one of: the Service is missing, the Service has
+no ready endpoints, or the CA bundle has expired. A URL webhook never fails closed, since there is no endpoint
+to inspect. Configurations installed by the release are always listed, even when no object matches, because
+the release itself is what would break its own install or upgrade. Exit code 2 when any webhook fails closed.
+
 ## Flux HelmReleases
 
 `flux status` reads the HelmRelease CR to resolve the release name and storage namespace and to show its
