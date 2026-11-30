@@ -91,7 +91,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 51 | Why can install fail before any object is created? | 🟡 rendering/validation errors (#43), RBAC (#58), webhooks (`webhooks REL`); `history` keeps the reason if a record was written |
+| 51 | Why can install fail before any object is created? | 🟡 rendering/validation errors (#43), RBAC (`can-i REL`), webhooks (`webhooks REL`); `history` keeps the reason if a record was written |
 | 52–53 | Why is a release stuck in `pending-install`, what to do? | ✅ `stuck -A` (with age and fix: `helm uninstall`) |
 | 54 | `cannot re-use a name that is still in use`? | ✅ `list --all` / `history` show the existing record; `stuck` if it is pending |
 | 55–57 | Were objects created before the failure? Partial installs? | ✅ `resources REL` (present/absent per object) |
@@ -179,7 +179,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | # | Question | Answer with helm-debug |
 |---|---|---|
 | 210–213 | What `lookup` does, why it is empty, why `helm template` is not enough, `--dry-run=server`? | ➖ rendering; `manifests REL` shows what `lookup` produced at install time |
-| 214 | RBAC and `lookup`? | 🟡 #58 checks the permissions of the release objects (not of `lookup` calls) |
+| 214 | RBAC and `lookup`? | 🟡 `can-i REL` checks the permissions of the release objects (not of `lookup` calls) |
 | 215–220 | Namespace, wrong apiVersion, missing API, non-determinism, CI testing? | ➖ chart authoring; `diff REL A B` shows non-deterministic output between revisions |
 
 ## 10. Kubernetes API validation
@@ -279,10 +279,10 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 377–381 | Permissions Helm needs; can I create it; `auth can-i`; `Forbidden` on install; Deployment yes, ClusterRole no? | 🔧 #58 |
-| 382–384 | Hook ServiceAccount; permission denied inside a hook; client vs pod permissions? | 🟡 hook pod logs: #47; client permissions: #58 |
+| 377–381 | Permissions Helm needs; can I create it; `auth can-i`; `Forbidden` on install; Deployment yes, ClusterRole no? | ✅ `can-i REL` |
+| 382–384 | Hook ServiceAccount; permission denied inside a hook; client vs pod permissions? | 🟡 hook pod logs: #47; client permissions: `can-i REL` |
 | 385 | Does `lookup` need extra permissions? | ➖ yes, `get`/`list` on what it reads |
-| 386 | GitOps controller ServiceAccount vs local user? | 🟡 #58 with `--as system:serviceaccount:flux-system:helm-controller` |
+| 386 | GitOps controller ServiceAccount vs local user? | ✅ `can-i REL --as system:serviceaccount:flux-system:helm-controller` |
 
 The permissions helm-debug itself needs are listed in [README → RBAC](../README.md#rbac).
 
@@ -469,7 +469,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 605 | Object carries annotations of another release: safe migration? | ✅ `find KIND/NAME`, `resources` (adoption commands) |
 | 606 | Installs locally, fails through Flux? | ✅ `flux status HR` (sources, `valuesFrom`, `dependsOn`); `values REL` |
 | 607 | Works with Helm CLI but not ArgoCD? | ✅ `argo resources APP`; rendering differences are ➖ |
-| 608–609 | `template` passes, `--dry-run=server` fails; dry-run passes, install fails? | 🟡 API/admission/RBAC: `resources`, `webhooks REL`, #58 |
+| 608–609 | `template` passes, `--dry-run=server` fails; dry-run passes, install fails? | 🟡 API/admission/RBAC: `resources`, `webhooks REL`, `can-i REL` |
 | 610 | Upgrade succeeded but the app uses the old ConfigMap? | 🟡 `drift REL` (ConfigMap content), pods not restarted: `images REL` (Deployments and StatefulSets; DaemonSets are not checked) |
 | 611 | Values right, manifest right, live object different? | ✅ `drift REL` |
 | 612–613 | Live object right, pod spec old; StatefulSet does not update pods? | ✅ `health` (StatefulSet partition, `OnDelete`); images per pod: `images REL` |
