@@ -590,7 +590,7 @@ revision is pending.
 It also shows what helm-controller does after the last failure (`Remediation` and `Next`: failure counters, retries,
 strategy, `remediateLastFailure`), follows the chart source chain (`chartRef`, or the HelmChart generated from
 `spec.chart`, then its HelmRepository, GitRepository, Bucket or OCIRepository), checks that each `valuesFrom`
-ConfigMap or Secret exists and has its key (values are never read or printed), and checks that each `dependsOn`
+ConfigMap or Secret exists and has its key (values are never printed), and checks that each `dependsOn`
 HelmRelease exists and is Ready, including dependency cycles. The `readyExpr` of a `dependsOn` entry is not
 evaluated. Each check is a row of a SOURCE, VALUES FROM or DEPENDS ON table. A missing CRD, object or key is a
 failed row, not a command error; a missing optional `valuesFrom` entry passes.

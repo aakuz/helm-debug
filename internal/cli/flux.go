@@ -65,8 +65,8 @@ together with the release revisions, in the same format and order as history. -n
 
 Also shows what helm-controller will do after the last failure (retries, remediation), the chain of sources the chart
 comes from (HelmChart and its repository, or chartRef), whether each valuesFrom ConfigMap or Secret exists and has its
-key (values are never read or printed), and whether each dependsOn HelmRelease exists and is Ready, including
-dependency cycles. The readyExpr of a dependsOn entry is not evaluated. Only get requests are made.
+key (values are never printed), and whether each dependsOn HelmRelease exists and is Ready, including
+dependency cycles. The readyExpr of a dependsOn entry is not evaluated. These checks make only get requests.
 
 Exits with code 2 when the Ready condition is missing or not True, the latest revision is failed or pending,
 no release records exist, or any source, valuesFrom or dependsOn check fails.`,

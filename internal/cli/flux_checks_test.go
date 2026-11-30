@@ -177,6 +177,7 @@ func wantChecks(t *testing.T, field string, got, want []checkJSON) {
 // --- remediation ---
 
 func TestFluxChecksRemediation(t *testing.T) {
+	t.Parallel()
 	remediation := func(m map[string]any) map[string]any { return map[string]any{"remediation": m} }
 	tests := []struct {
 		name   string
@@ -266,6 +267,7 @@ func TestFluxChecksRemediation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res, _, err := fluxJSON(t, fluxApp(t, tt.spec, tt.status))
 			wantProblems(t, err, false)
 			if res.Remediation == nil {
@@ -279,6 +281,7 @@ func TestFluxChecksRemediation(t *testing.T) {
 }
 
 func TestFluxChecksLastAttemptJSON(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t, nil, map[string]any{"lastAttemptedRevision": "6.5.0", "lastAttemptedReleaseAction": "upgrade"})
 	res, _, err := fluxJSON(t, c)
 	wantProblems(t, err, false)
@@ -296,6 +299,7 @@ func TestFluxChecksLastAttemptJSON(t *testing.T) {
 }
 
 func TestFluxChecksRemediationText(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t,
 		map[string]any{"upgrade": map[string]any{"remediation": map[string]any{"retries": int64(3)}}},
 		map[string]any{"upgradeFailures": int64(2), "lastAttemptedRevision": "6.5.0", "lastAttemptedReleaseAction": "upgrade"})
@@ -318,6 +322,7 @@ func TestFluxChecksRemediationText(t *testing.T) {
 }
 
 func TestFluxChecksRemediationTextNoAttemptUnlimited(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t, map[string]any{"upgrade": map[string]any{"remediation": map[string]any{"retries": int64(-1)}}},
 		map[string]any{"upgradeFailures": int64(5)})
 	out, err := run(t, c, "flux", "flux", "status", "podinfo")
@@ -338,6 +343,7 @@ func TestFluxChecksRemediationTextNoAttemptUnlimited(t *testing.T) {
 // --- sources ---
 
 func TestFluxChecksSources(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		spec         map[string]any
@@ -498,6 +504,7 @@ func TestFluxChecksSources(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			c := fluxApp(t, tt.spec, tt.status)
 			for _, k := range tt.omitKinds {
 				for i, ki := range c.extraKinds {
@@ -519,6 +526,7 @@ func TestFluxChecksSources(t *testing.T) {
 }
 
 func TestFluxChecksSourcesText(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t, map[string]any{"chart": chartTemplate(ref("HelmRepository", "podinfo", ""))},
 		map[string]any{"helmChart": "flux-system/flux-podinfo"})
 	c.live = append(c.live,
@@ -555,6 +563,7 @@ func valuesFrom(kind, name, key string, optional bool) map[string]any {
 }
 
 func TestFluxChecksValuesFrom(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		ref          map[string]any
@@ -595,6 +604,7 @@ func TestFluxChecksValuesFrom(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			c := fluxApp(t, map[string]any{"valuesFrom": []any{tt.ref}}, nil)
 			for _, o := range tt.objects {
 				c.live = append(c.live, o)
@@ -608,6 +618,7 @@ func TestFluxChecksValuesFrom(t *testing.T) {
 }
 
 func TestFluxChecksValuesFromText(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t, map[string]any{"valuesFrom": []any{
 		valuesFrom("ConfigMap", "podinfo-values", "", false),
 		valuesFrom("Secret", "podinfo-secret", "", false),
@@ -652,9 +663,11 @@ func TestFluxChecksValuesFromText(t *testing.T) {
 }
 
 func TestFluxChecksValuesFromNeverPrintsValues(t *testing.T) {
+	t.Parallel()
 	const secretValue = "password: s3cr3t-Value-9f2c"
 	for _, format := range []string{"", "json", "yaml"} {
 		t.Run("output="+format, func(t *testing.T) {
+			t.Parallel()
 			c := fluxApp(t, map[string]any{"valuesFrom": []any{
 				valuesFrom("Secret", "data", "", false),
 				valuesFrom("Secret", "string", "", false),
@@ -705,6 +718,7 @@ func readyHR(ns, name string, spec map[string]any) *unstructured.Unstructured {
 }
 
 func TestFluxChecksDependsOn(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		spec         map[string]any
@@ -740,6 +754,7 @@ func TestFluxChecksDependsOn(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			c := fluxApp(t, tt.spec, nil)
 			for _, o := range tt.objects {
 				c.live = append(c.live, o)
@@ -756,6 +771,7 @@ func TestFluxChecksDependsOn(t *testing.T) {
 }
 
 func TestFluxChecksDependsOnText(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t, dependsOn(dep("redis", ""), dep("db", "")), nil)
 	c.live = append(c.live,
 		helmRelease("flux", "redis", nil, cond("Ready", "False", "InstallFailed", "install retries exhausted")),
@@ -775,6 +791,7 @@ func TestFluxChecksDependsOnText(t *testing.T) {
 // --- shape and exit code ---
 
 func TestFluxChecksEmptyListsJSON(t *testing.T) {
+	t.Parallel()
 	_, raw, err := fluxJSON(t, fluxApp(t, nil, nil))
 	wantProblems(t, err, false)
 	for _, k := range []string{"sources", "valuesFrom", "dependsOn"} {
@@ -793,6 +810,7 @@ func TestFluxChecksEmptyListsJSON(t *testing.T) {
 }
 
 func TestFluxChecksEmptyListsText(t *testing.T) {
+	t.Parallel()
 	out, err := run(t, fluxApp(t, nil, nil), "flux", "flux", "status", "podinfo")
 	wantProblems(t, err, false)
 	for _, h := range []string{"SOURCE ", "VALUES FROM", "DEPENDS ON"} {
@@ -806,6 +824,7 @@ func TestFluxChecksEmptyListsText(t *testing.T) {
 }
 
 func TestFluxChecksAllHealthy(t *testing.T) {
+	t.Parallel()
 	c := fluxApp(t, map[string]any{
 		"chart":      chartTemplate(ref("HelmRepository", "podinfo", "flux-system")),
 		"valuesFrom": []any{valuesFrom("ConfigMap", "vals", "", false), valuesFrom("Secret", "opt", "", true)},

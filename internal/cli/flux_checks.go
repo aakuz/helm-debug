@@ -35,6 +35,8 @@ type fluxCheck struct {
 	Revision  string `json:"revision,omitempty"`
 	OK        bool   `json:"ok"`
 	Message   string `json:"message,omitempty"`
+	// missing marks a valuesFrom object or key that does not exist, as opposed to one that could not be checked.
+	missing bool
 }
 
 type fluxRemediation struct {
@@ -299,7 +301,8 @@ func (k *fluxChecker) valuesFrom(ctx context.Context, hr *unstructured.Unstructu
 		default:
 			c.OK = true
 		}
-		if missing != "" && c.Optional {
+		c.missing = missing != ""
+		if c.missing && c.Optional {
 			c.OK, c.Message = true, missing+" (optional)"
 		}
 		checks = append(checks, c)
@@ -420,7 +423,7 @@ func printFluxChecks(o *Options, w io.Writer, res fluxStatusResult) {
 			status := "ok"
 			switch {
 			case c.OK:
-			case c.Message == msgNotFound || strings.HasPrefix(c.Message, "key "):
+			case c.missing:
 				status = "missing"
 			default:
 				status = "failed"
