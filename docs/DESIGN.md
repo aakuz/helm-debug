@@ -278,8 +278,8 @@ mismatch, a digest-pinned image that runs another digest, an absent workload or 
 `webhooks` reads the validating and mutating webhook configurations and asks which of them intercept the
 release's objects. The matching is a pure function in `internal/kube`, unit-tested without a cluster; the
 command only gathers the inputs (configurations, objects, Namespace labels, Services, EndpointSlices). Rules,
-scope, `namespaceSelector` and `objectSelector` are evaluated the way the API server does, so the answer is
-the one the create, update or delete would get.
+scope, `namespaceSelector` and `objectSelector` follow the API server's matching, with the approximations
+below.
 
 The approximations are explicit rather than silent. `matchConditions` are CEL and are not evaluated: the
 webhook is assumed to match and the NOTE says so. The version is ignored unless `matchPolicy` is `Exact`,
@@ -289,8 +289,8 @@ a Namespace, Service or EndpointSlice is assumed to match, with a note, so a rea
 a webhook. Only the stored revision objects are checked; the live objects are not.
 
 A webhook fails closed when its failure policy is `Fail` and one of: the Service is missing, the Service has
-no ready endpoints, or the CA bundle has expired. A URL webhook never fails closed, since there is no endpoint
-to inspect. Configurations installed by the release are always listed, even when no object matches, because
+no ready endpoints, or the CA bundle has expired. A URL webhook has no endpoints to
+inspect, so only an expired CA bundle makes it fail closed. Configurations installed by the release are always listed, even when no object matches, because
 the release itself is what would break its own install or upgrade. Exit code 2 when any webhook fails closed.
 
 ## Flux HelmReleases

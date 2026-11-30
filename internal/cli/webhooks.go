@@ -28,6 +28,9 @@ const (
 	reasonServiceNotFound = "service not found"
 	reasonNoEndpoints     = "no ready endpoints"
 	reasonCAExpired       = "CA expired"
+
+	noteServiceUnreadable = "service unreadable"
+	noteCAUnparsable      = "caBundle unparsable"
 )
 
 var (
@@ -77,7 +80,7 @@ service, the number of ready endpoints behind it and the expiry of its CA bundle
 
 A webhook fails closed when its failure policy is Fail and its service does not exist, has no ready endpoints
 or its CA bundle has expired: every create, update or delete it matches is then rejected. Webhooks with a url
-have no endpoints to check and never fail closed.
+have no endpoints to check: they fail closed only on an expired CA bundle.
 
 Matching follows the webhook rules (operations, API groups, resources, scope), namespaceSelector (against the
 labels of the object's Namespace) and objectSelector (against the labels in the manifest). Limits:
@@ -131,6 +134,7 @@ type releaseObject struct {
 // release namespace, because without the API there is no way to tell.
 func releaseObjects(c *Clients, manifests []string, releaseNs string) ([]releaseObject, error) {
 	var out []releaseObject
+	seen := map[string]bool{}
 	for _, manifest := range manifests {
 		for _, doc := range releaseutil.SplitManifests(manifest) {
 			obj := &unstructured.Unstructured{}
@@ -164,15 +168,29 @@ func releaseObjects(c *Clients, manifests []string, releaseNs string) ([]release
 			ro.admitted = kube.AdmissionObject{
 				Group: gvk.Group, Version: gvk.Version, Resource: resource, Namespaced: namespaced, Labels: ro.labels,
 			}
+			if seen[ro.id] {
+				continue
+			}
+			seen[ro.id] = true
 			out = append(out, ro)
 		}
 	}
 	return out, nil
 }
 
+// intField reads an unstructured number, which decodes as int64 or float64, falling back to def when absent.
+func intField(m map[string]any, key string, def int) int {
+	switch v := m[key].(type) {
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	}
+	return def
+}
+
 // webhookEnv reads what webhooks depend on and remembers it, since many webhooks share namespaces and services.
 type webhookEnv struct {
-	ctx      context.Context
 	c        *Clients
 	declared map[string]map[string]string // labels of Namespaces the release declares
 	nsLabels map[string]nsLabels
@@ -191,12 +209,12 @@ type endpointsState struct {
 	ready      int
 }
 
-func (e *webhookEnv) namespace(name string) (nsLabels, error) {
+func (e *webhookEnv) namespace(ctx context.Context, name string) (nsLabels, error) {
 	if l, ok := e.nsLabels[name]; ok {
 		return l, nil
 	}
 	l := nsLabels{}
-	ns, err := e.c.Cluster.Dynamic.Resource(namespacesGVR).Get(e.ctx, name, metav1.GetOptions{})
+	ns, err := e.c.Cluster.Dynamic.Resource(namespacesGVR).Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case err == nil:
 		l.labels = ns.GetLabels()
@@ -215,13 +233,13 @@ func (e *webhookEnv) namespace(name string) (nsLabels, error) {
 	return l, nil
 }
 
-func (e *webhookEnv) service(ns, name string) (endpointsState, error) {
+func (e *webhookEnv) service(ctx context.Context, ns, name string) (endpointsState, error) {
 	key := ns + "/" + name
 	if s, ok := e.targets[key]; ok {
 		return s, nil
 	}
 	var s endpointsState
-	_, err := e.c.Cluster.Dynamic.Resource(servicesGVR).Namespace(ns).Get(e.ctx, name, metav1.GetOptions{})
+	_, err := e.c.Cluster.Dynamic.Resource(servicesGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
 	case apierrors.IsForbidden(err):
@@ -230,7 +248,7 @@ func (e *webhookEnv) service(ns, name string) (endpointsState, error) {
 		return s, fmt.Errorf("getting service %s: %w", key, err)
 	default:
 		s.found = true
-		l, err := e.c.Cluster.Dynamic.Resource(endpointSlicesGVR).Namespace(ns).List(e.ctx, metav1.ListOptions{LabelSelector: "kubernetes.io/service-name=" + name})
+		l, err := e.c.Cluster.Dynamic.Resource(endpointSlicesGVR).Namespace(ns).List(ctx, metav1.ListOptions{LabelSelector: "kubernetes.io/service-name=" + name})
 		switch {
 		case apierrors.IsForbidden(err):
 			s.unreadable = true
@@ -244,12 +262,12 @@ func (e *webhookEnv) service(ns, name string) (endpointsState, error) {
 	return s, nil
 }
 
-func (e *webhookEnv) listConfigurations(kind string) ([]unstructured.Unstructured, error) {
+func (e *webhookEnv) listConfigurations(ctx context.Context, kind string) ([]unstructured.Unstructured, error) {
 	m, err := e.c.Cluster.Mapper.RESTMapping(schema.GroupKind{Group: admissionGroup, Kind: kind})
 	if err != nil {
 		return nil, fmt.Errorf("resolving %s: %w", kind, err)
 	}
-	l, err := e.c.Cluster.Dynamic.Resource(m.Resource).List(e.ctx, metav1.ListOptions{})
+	l, err := e.c.Cluster.Dynamic.Resource(m.Resource).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing %s: %w", m.Resource.Resource, err)
 	}
@@ -270,7 +288,7 @@ func runWebhooks(ctx context.Context, o *Options, c *Clients, name string, revis
 		return nil, err
 	}
 	env := &webhookEnv{
-		ctx: ctx, c: c, declared: map[string]map[string]string{},
+		c: c, declared: map[string]map[string]string{},
 		nsLabels: map[string]nsLabels{}, targets: map[string]endpointsState{},
 	}
 	for _, ro := range objects {
@@ -280,7 +298,7 @@ func runWebhooks(ctx context.Context, o *Options, c *Clients, name string, revis
 	}
 	res := &webhooksResult{Release: rel.Name, Namespace: rel.Namespace, Revision: rel.Version, Webhooks: []webhookRow{}}
 	for _, typ := range []struct{ name, kind string }{{"validating", "ValidatingWebhookConfiguration"}, {"mutating", "MutatingWebhookConfiguration"}} {
-		configs, err := env.listConfigurations(typ.kind)
+		configs, err := env.listConfigurations(ctx, typ.kind)
 		if err != nil {
 			return nil, err
 		}
@@ -291,7 +309,7 @@ func runWebhooks(ctx context.Context, o *Options, c *Clients, name string, revis
 			entries, _, _ := unstructured.NestedSlice(cfg.Object, "webhooks")
 			for _, e := range entries {
 				entry, _ := e.(map[string]any)
-				row, err := env.webhookRow(o.Now(), typ.name, cfg.GetName(), entry, objects, installed)
+				row, err := env.webhookRow(ctx, o.Now(), typ.name, cfg.GetName(), entry, objects, installed)
 				if err != nil {
 					return nil, err
 				}
@@ -315,7 +333,7 @@ func runWebhooks(ctx context.Context, o *Options, c *Clients, name string, revis
 }
 
 // webhookRow evaluates one webhook entry; it returns nil when the entry is of no interest to the release.
-func (e *webhookEnv) webhookRow(now time.Time, typ, config string, entry map[string]any, objects []releaseObject, installed bool) (*webhookRow, error) {
+func (e *webhookEnv) webhookRow(ctx context.Context, now time.Time, typ, config string, entry map[string]any, objects []releaseObject, installed bool) (*webhookRow, error) {
 	row := &webhookRow{
 		Type: typ, Configuration: config, InstalledByRelease: installed, Objects: []string{},
 		FailurePolicy: "Fail", TimeoutSeconds: 10,
@@ -324,14 +342,7 @@ func (e *webhookEnv) webhookRow(now time.Time, typ, config string, entry map[str
 	if fp, _ := entry["failurePolicy"].(string); fp != "" {
 		row.FailurePolicy = fp
 	}
-	if t, ok, _ := unstructured.NestedFieldNoCopy(entry, "timeoutSeconds"); ok {
-		switch v := t.(type) {
-		case int64:
-			row.TimeoutSeconds = int(v)
-		case float64:
-			row.TimeoutSeconds = int(v)
-		}
-	}
+	row.TimeoutSeconds = intField(entry, "timeoutSeconds", 10)
 	_, hasNsSelector := entry["namespaceSelector"].(map[string]any)
 
 	var notes []string
@@ -346,7 +357,7 @@ func (e *webhookEnv) webhookRow(now time.Time, typ, config string, entry map[str
 		case ro.ns != "":
 			obj.SelectNamespace = true
 			if hasNsSelector {
-				nl, err := e.namespace(ro.ns)
+				nl, err := e.namespace(ctx, ro.ns)
 				if err != nil {
 					return nil, err
 				}
@@ -378,20 +389,15 @@ func (e *webhookEnv) webhookRow(now time.Time, typ, config string, entry map[str
 	if svc, ok := cc["service"].(map[string]any); ok {
 		ns, _ := svc["namespace"].(string)
 		sname, _ := svc["name"].(string)
-		port := int64(443)
-		if p, ok := svc["port"].(int64); ok {
-			port = p
-		}
-		row.Service = fmt.Sprintf("%s/%s:%d", ns, sname, port)
-		st, err := e.service(ns, sname)
+		row.Service = fmt.Sprintf("%s/%s:%d", ns, sname, intField(svc, "port", 443))
+		st, err := e.service(ctx, ns, sname)
 		if err != nil {
 			return nil, err
 		}
 		switch {
 		case st.unreadable:
-			addNote("service unreadable")
+			addNote(noteServiceUnreadable)
 		case !st.found:
-			addNote(reasonServiceNotFound)
 			zero := 0
 			row.ReadyEndpoints = &zero
 			closed = reasonServiceNotFound
@@ -405,7 +411,7 @@ func (e *webhookEnv) webhookRow(now time.Time, typ, config string, entry map[str
 	}
 	bundle, _ := cc["caBundle"].(string)
 	if expiry, err := kube.CAExpiry(bundle); err != nil {
-		addNote("caBundle unparsable")
+		addNote(noteCAUnparsable)
 	} else if !expiry.IsZero() {
 		row.CAExpires = expiry.Format(time.RFC3339)
 		if expiry.Before(now) && closed == "" {
@@ -414,6 +420,9 @@ func (e *webhookEnv) webhookRow(now time.Time, typ, config string, entry map[str
 	}
 	if row.FailurePolicy == "Fail" {
 		row.FailClosed, row.Reason = closed != "", closed
+	}
+	if !row.FailClosed && closed == reasonServiceNotFound {
+		addNote(closed)
 	}
 	row.Notes = notes
 	return row, nil

@@ -1089,7 +1089,7 @@ for `url` webhooks); CA EXPIRES is the expiry of its `caBundle`.
 
 A webhook fails closed when its failure policy is `Fail` and its Service is missing, has no ready endpoints, or
 its CA bundle has expired: every create, update or delete it matches is then rejected. Webhooks with a `url` have
-no endpoints to check and never fail closed. `-o json|yaml` prints the same data; `--revision`/`-r` checks a
+no endpoints to check: they fail closed only on an expired CA bundle. `-o json|yaml` prints the same data; `--revision`/`-r` checks a
 stored older revision (default latest), not the live objects.
 
 Limits: `matchConditions` (CEL) are not evaluated, so such a webhook is assumed to match (NOTE says so). The

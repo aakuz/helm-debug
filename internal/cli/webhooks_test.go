@@ -590,8 +590,23 @@ func TestWebhooksTarget(t *testing.T) {
 				if w.ReadyEndpoints == nil || *w.ReadyEndpoints != 0 {
 					t.Errorf("ready = %s, want 0", whFixReady(w.ReadyEndpoints))
 				}
+				// the reason is not repeated as a note
+				if slices.Contains(w.Notes, "service not found") {
+					t.Errorf("notes = %q, want no %q", w.Notes, "service not found")
+				}
+			},
+		},
+		{
+			name: "Ignore with a missing service notes it",
+			entry: func(*testing.T) map[string]any {
+				return whFixWith(whFixService(base(), "webhooks", "gone"), map[string]any{"failurePolicy": "Ignore"})
+			},
+			check: func(t *testing.T, _ whFixResult, w whFixWebhook) {
+				if w.FailClosed || w.Reason != "" {
+					t.Errorf("failClosed = %v, reason = %q", w.FailClosed, w.Reason)
+				}
 				if !slices.Contains(w.Notes, "service not found") {
-					t.Errorf("notes = %q", w.Notes)
+					t.Errorf("notes = %q, want %q among them", w.Notes, "service not found")
 				}
 			},
 		},
@@ -682,6 +697,34 @@ func TestWebhooksTarget(t *testing.T) {
 			check: func(t *testing.T, _ whFixResult, w whFixWebhook) {
 				if w.FailClosed || w.Reason != "" {
 					t.Errorf("failClosed = %v, reason = %q", w.FailClosed, w.Reason)
+				}
+			},
+		},
+		{
+			name: "URL with Fail and an expired CA fails closed",
+			entry: func(t *testing.T) map[string]any {
+				url := whFixWith(base(), map[string]any{"clientConfig": map[string]any{"url": "https://hooks.example.com/validate"}})
+				return whFixWithCA(url, whFixCA(t, now.Add(-24*time.Hour)))
+			},
+			problems: true,
+			check: func(t *testing.T, _ whFixResult, w whFixWebhook) {
+				if w.URL != "https://hooks.example.com/validate" || !w.FailClosed || w.Reason != "CA expired" {
+					t.Errorf("url = %q, failClosed = %v, reason = %q", w.URL, w.FailClosed, w.Reason)
+				}
+			},
+		},
+		{
+			name: "URL with Ignore and an expired CA does not fail closed",
+			entry: func(t *testing.T) map[string]any {
+				url := whFixWith(base(), map[string]any{
+					"failurePolicy": "Ignore",
+					"clientConfig":  map[string]any{"url": "https://hooks.example.com/validate"},
+				})
+				return whFixWithCA(url, whFixCA(t, now.Add(-24*time.Hour)))
+			},
+			check: func(t *testing.T, _ whFixResult, w whFixWebhook) {
+				if w.URL != "https://hooks.example.com/validate" || w.FailClosed || w.Reason != "" {
+					t.Errorf("url = %q, failClosed = %v, reason = %q", w.URL, w.FailClosed, w.Reason)
 				}
 			},
 		},
@@ -888,6 +931,48 @@ func TestWebhooksText(t *testing.T) {
 	ca := row("guard/ca.example.com")
 	if want := []string{"validating", "guard/ca.example.com", "Fail", "10s", "webhooks/wh-svc:443", "1", "2026-12-01", "1"}; !slices.Equal(ca[:8], want) {
 		t.Errorf("ca row = %q, want prefix %q", ca, want)
+	}
+}
+
+// TestWebhooksTextServiceNotFound checks that the NOTE cell of a webhook failing closed on a missing service
+// states the reason once.
+func TestWebhooksTextServiceNotFound(t *testing.T) {
+	t.Parallel()
+	c := whFixCluster(t)
+	whFixConfig(c, "validating", "guard",
+		whFixService(whFixEntry("gone.example.com", whFixRule([]string{"apps"}, []string{"v1"}, []string{"deployments"})), "webhooks", "gone"))
+	out, err := run(t, c, "prod", "webhooks", "api")
+	wantProblems(t, err, true)
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) > 1 && f[1] == "guard/gone.example.com" {
+			if len(f) < 9 {
+				t.Fatalf("short row: %q", l)
+			}
+			if note, want := strings.Join(f[8:], " "), "fails closed: service not found"; note != want {
+				t.Errorf("note = %q, want %q", note, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("no row for guard/gone.example.com in:\n%s", out)
+}
+
+// TestWebhooksObjectInManifestAndHook checks that an object declared both in the manifest and in a hook is
+// listed and counted once.
+func TestWebhooksObjectInManifestAndHook(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t)
+	c.extraKinds = whFixKinds
+	c.release("api", "prod", 1, common.StatusDeployed, whFixManifest+"---\n"+whFixHook.Manifest, whFixHook)
+	whFixServiceObject(c, "webhooks", "wh-svc")
+	whFixSlice(c, "webhooks", "wh-svc-1", "wh-svc", true)
+	whFixConfig(c, "validating", "guard", whFixEntry("w", whFixRule([]string{"batch"}, []string{"v1"}, []string{"jobs"})))
+	res, err := whFixJSON(t, c)
+	wantProblems(t, err, false)
+	w := whFixMust(t, res, "w")
+	if want := []string{"Job/prod/api-migrate"}; !slices.Equal(w.Objects, want) || w.ObjectCount != 1 {
+		t.Errorf("objects = %v (count %d), want %v (count 1)", w.Objects, w.ObjectCount, want)
 	}
 }
 
