@@ -263,9 +263,11 @@ file in the same directory and is then renamed over the old one, so a reader nev
 
 Namespace, pod and container names come from the cluster, so each one is checked before it is used as a path
 element: an empty name, `.`, `..` or one containing `/` or `\` is refused. Each directory on the path and the
-log file are checked with `Lstat`, and an existing symlink is refused, so a write never goes through a link.
-Only the part below DIR is checked. DIR itself may be a symlink, since the user chose it. Logs can hold secrets,
-so the files are created with mode 0600.
+log file are checked with `Lstat`, and an existing symlink is refused with a clear error. Every operation below
+DIR goes through an `os.Root` opened on DIR, so even a directory swapped for a symlink after the check cannot make
+a write leave DIR, and on Windows reserved device names such as `NUL` are refused. DIR itself may be a symlink,
+since the user chose it. Errors name paths relative to DIR. Logs can hold secrets, so directories are created
+with mode 0700 and files with mode 0600, as `snapshot` does.
 
 ## Images
 

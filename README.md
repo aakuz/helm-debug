@@ -1077,7 +1077,7 @@ after the wait each file holds the latest full log. A file stays after its pod i
 log could not be read gets no file. A write error ends the command with exit code 1.
 
 Names that are empty, `.`, `..` or contain `/` or `\` are refused, and so is an existing symlink on the path,
-so nothing is written outside DIR. Files are created with mode 0600. Reading whole logs costs more API traffic
+so nothing is written outside DIR. Directories are created with mode 0700 and files with mode 0600. Reading whole logs costs more API traffic
 and memory than `--logs N`, so it suits CI, where the directory can be kept as a job artifact:
 
 ```bash

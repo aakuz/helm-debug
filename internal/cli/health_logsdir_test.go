@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -511,5 +512,62 @@ func TestHealthLogsDirKeepsFileOfPodThatDisappears(t *testing.T) {
 	}
 	if got := logsDirRead(t, dir, "prod", "web-aaa", "main.previous.log"); got != "starting\npanic: no database\n" {
 		t.Fatalf("the file of a pod seen during the wait must stay, got %q", got)
+	}
+}
+
+func TestHealthLogsDirPrivateModes(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not meaningful on Windows")
+	}
+	c := logsDirPodCluster(t, "web-1", map[string]string{"app": "secret line\n"})
+	dir := filepath.Join(t.TempDir(), "a", "logs") // not yet existing, so the command creates it
+	_, err := run(t, c, "prod", "health", "web", "--all-logs", "5", "--logs-dir", dir)
+	wantProblems(t, err, false)
+	// the logs can hold secrets, so the output is private like snapshot and manifests output
+	for _, p := range []struct {
+		path string
+		want fs.FileMode
+	}{
+		{dir, 0o700},
+		{filepath.Join(dir, "prod"), 0o700},
+		{filepath.Join(dir, "prod", "web-1"), 0o700},
+		{filepath.Join(dir, "prod", "web-1", "app.log"), 0o600},
+	} {
+		fi, err := os.Lstat(p.path)
+		if err != nil {
+			t.Errorf("%s: %v", p.path, err)
+			continue
+		}
+		if got := fi.Mode().Perm(); got != p.want {
+			t.Errorf("%s: mode = %#o, want %#o", p.path, got, p.want)
+		}
+	}
+}
+
+func TestHealthLogsDirErrorsAreRelative(t *testing.T) {
+	t.Parallel()
+	c := logsDirPodCluster(t, "web-1", map[string]string{"app": "secret line\n"})
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "logs")
+	outside := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "prod", "web-1")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logsDirSymlink(t, outside, link)
+
+	_, err := run(t, c, "prod", "health", "web", "--all-logs", "5", "--logs-dir", dir)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("want an error about the symlink, got %v", err)
+	}
+	if want := filepath.Join("prod", "web-1"); !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not name the path %q relative to DIR", err.Error(), want)
+	}
+	if strings.Contains(err.Error(), tmp) {
+		t.Errorf("error %q must not contain the absolute DIR path %q", err.Error(), tmp)
 	}
 }
