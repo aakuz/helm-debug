@@ -19,5 +19,17 @@
       "chart": "podinfo-1.1.0",
       "appVersion": "2.0"
     }
-  ]
+  ],
+  "remediation": {
+    "installFailures": 0,
+    "upgradeFailures": 0,
+    "installRetries": 0,
+    "upgradeRetries": 0,
+    "upgradeStrategy": "rollback",
+    "remediateLastFailure": false,
+    "next": "none"
+  },
+  "sources": [],
+  "valuesFrom": [],
+  "dependsOn": []
 }

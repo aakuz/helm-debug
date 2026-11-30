@@ -23,7 +23,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`list`** – releases with their latest revision, status and chart, like `helm list`.
 - **`audit`** – revision counts and record sizes per release, and releases whose objects are all gone from the cluster.
 - **`values`** – user-supplied or computed values of a release revision, as a values file.
-- **`flux status`** – a Flux HelmRelease's conditions next to the history of the Helm release it manages.
+- **`flux status`** – a Flux HelmRelease's conditions next to the history of the Helm release it manages, with remediation (retries, what happens after a failure), chart sources, `valuesFrom` and `dependsOn` checks.
 - **`manifests`** – the stored rendered manifest of a release revision, optionally with hooks or split into one file per object.
 - **`notes`** – the stored NOTES.txt of a release revision, like `helm get notes`.
 - **`storage`** – records of a release Helm cannot see (missing or wrong labels, undecodable, left in the other driver), and the record that makes `helm upgrade` fail with `release: already exists`.
@@ -587,6 +587,14 @@ shortened the way helm-controller does when it is longer than 53 characters. The
 shows the HelmRelease conditions followed by the revision history, and prints the unlock command when the latest
 revision is pending.
 
+It also shows what helm-controller does after the last failure (`Remediation` and `Next`: failure counters, retries,
+strategy, `remediateLastFailure`), follows the chart source chain (`chartRef`, or the HelmChart generated from
+`spec.chart`, then its HelmRepository, GitRepository, Bucket or OCIRepository), checks that each `valuesFrom`
+ConfigMap or Secret exists and has its key (values are never printed), and checks that each `dependsOn`
+HelmRelease exists and is Ready, including dependency cycles. The `readyExpr` of a `dependsOn` entry is not
+evaluated. Each check is a row of a SOURCE, VALUES FROM or DEPENDS ON table. A missing CRD, object or key is a
+failed row, not a command error; a missing optional `valuesFrom` entry passes.
+
 ```text
 HelmRelease:       flux/podinfo
 Release:           apps-podinfo
@@ -597,6 +605,20 @@ TYPE         STATUS  REASON                   MESSAGE
 Ready        True    ReconciliationSucceeded  Helm upgrade succeeded
 Released     True    UpgradeSucceeded         Helm upgrade succeeded
 Reconciling  False   ReconciliationSucceeded  Helm upgrade succeeded
+
+Last attempt:      upgrade 1.2.0
+Remediation:       upgrade failures 0/3, install failures 0/0, strategy rollback, remediateLastFailure true
+Next:              none
+
+SOURCE                              READY  REVISION  MESSAGE
+HelmChart flux-system/flux-podinfo  True   1.2.0
+HelmRepository flux-system/podinfo  True   7d2a9f0c
+
+VALUES FROM                         KEY          STATUS  MESSAGE
+ConfigMap flux/podinfo-values       values.yaml  ok
+
+DEPENDS ON  READY  MESSAGE
+flux/redis  True
 
 REVISION  UPDATED              STATUS      CHART               APP VERSION  DESCRIPTION
 1         2026-10-18 03:00:00  superseded  apps-podinfo-1.1.0  2.0          -
@@ -1099,7 +1121,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 |---|---|
 | 0 | No problems (`diff` always exits 0 when it succeeds; `snapshot` exits 0 when it writes the snapshot, even if some parts failed) |
 | 1 | Execution error (no access, release not found, bad flags, snapshot cannot be written, …) |
-| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), HelmRelease not Ready or its latest revision failed/pending or no records (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
+| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
 
@@ -1124,7 +1146,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `audit` | `list` on secrets (or configmaps) in the namespace, or cluster-wide with `-A`, and `get` on the objects of every latest revision |
 | `health` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the Deployments and StatefulSets, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` or `--all-logs` |
 | `images` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the workloads, `list` on pods and replicasets in their namespaces (a failed ReplicaSet list only drops the not-rolled-out check) |
-| `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace |
+| `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace, `get` on helmcharts, helmrepositories, gitrepositories, buckets and ocirepositories (source.toolkit.fluxcd.io), on the configmaps and secrets named in `valuesFrom`, and on the helmreleases named in `dependsOn` and, transitively, their `dependsOn` (cycle detection). A Forbidden is reported as a failed check, `cannot check: forbidden`, not as a command error |
 | `argo resources` | `get` on applications.argoproj.io in the Application namespace, `get` on every tracked object |
 | `snapshot` | The union of the commands it runs (`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status`, `argo resources`), plus `list` on the release records (Secrets or ConfigMaps, selected by label) in the release namespace, `list` on events and jobs (for CronJob pods) in the release namespaces, `get` and `list` on pods and `get` on `pods/log`, and optional `create` on selfsubjectreviews (authentication.k8s.io): without it `user` and `groups` are left out of `meta.json` |
 

@@ -62,7 +62,8 @@ kind get clusters | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER"
 kind export kubeconfig --name "$CLUSTER"
 kubectl delete namespace "$NS" --ignore-not-found --wait
 kubectl apply -f "$ROOT/test/e2e/crds/crds.yaml"
-kubectl wait --for condition=established --timeout 60s crd/helmreleases.helm.toolkit.fluxcd.io crd/applications.argoproj.io
+kubectl wait --for condition=established --timeout 60s crd/helmreleases.helm.toolkit.fluxcd.io crd/applications.argoproj.io \
+  crd/helmcharts.source.toolkit.fluxcd.io crd/helmrepositories.source.toolkit.fluxcd.io
 
 helm install demo "$CHART" -n "$NS" --create-namespace --wait --timeout 120s
 helm install other "$CHART" -n "$NS" --wait --timeout 120s
@@ -173,10 +174,28 @@ kubectl -n "$NS" apply -f - <<EOF
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata: {name: other}
-spec: {chart: {spec: {chart: demo}}}
+spec: {chart: {spec: {chart: demo, sourceRef: {kind: HelmRepository, name: charts}}}}
 status:
   conditions:
     - {type: Ready, status: "True", reason: UpgradeSucceeded, message: ok, lastTransitionTime: "2026-01-01T00:00:00Z"}
+---
+# The source chain of "other": the HelmChart Flux would generate (<namespace>-<name>) and its repository.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata: {name: $NS-other}
+spec: {chart: demo, sourceRef: {kind: HelmRepository, name: charts}}
+status:
+  artifact: {revision: 0.1.0}
+  conditions:
+    - {type: Ready, status: "True", reason: ChartPullSucceeded, message: ok, lastTransitionTime: "2026-01-01T00:00:00Z"}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: {name: charts}
+spec: {url: https://example.invalid/charts}
+status:
+  conditions:
+    - {type: Ready, status: "True", reason: Succeeded, message: ok, lastTransitionTime: "2026-01-01T00:00:00Z"}
 ---
 # Points at a healthy release, so only the Ready condition makes it fail.
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -210,6 +229,7 @@ EOF
 expect_out 0 'UpgradeSucceeded' "$BIN" flux status other -n "$NS"
 expect_out 2 'UpgradeFailed' "$BIN" flux status broken -n "$NS"
 expect 1 "$BIN" flux status nope -n "$NS"
+expect_out 0 "HelmRepository $NS/charts" "$BIN" flux status other -n "$NS"
 expect_out 0 'other-config' "$BIN" argo resources other -n "$NS"
 expect_out 2 'demo-config' "$BIN" argo resources demo -n "$NS"
 expect 1 "$BIN" argo resources nope -n "$NS"

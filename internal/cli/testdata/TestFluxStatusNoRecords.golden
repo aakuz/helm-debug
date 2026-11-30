@@ -6,4 +6,7 @@ Storage namespace: store
 TYPE   STATUS  REASON  MESSAGE
 Ready  True    ok      -
 
+Remediation:       upgrade failures 0/0, install failures 0/0, strategy rollback, remediateLastFailure false
+Next:              none
+
 warning: no Helm release records found for "podinfo" in namespace store
