@@ -343,6 +343,7 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 		if ok || len(res.LogMatches) > 0 || !now.Before(deadline) {
 			if table && len(res.LogMatches) > 0 {
 				// A matching line will not go away, so there is no point in waiting for the release to heal.
+				// Stopping here is also what keeps a line from being matched twice in --tail mode.
 				fmt.Fprintf(o.Out, "\n[%s +%s] a log line matched --fail-on-log\n", now.Format("15:04:05"), formatAge(now.Sub(start)))
 			} else if table && !ok {
 				fmt.Fprintf(o.Out, "\n[%s +%s] timed out after %s, the release is still unhealthy\n", now.Format("15:04:05"), formatAge(now.Sub(start)), opts.timeout)

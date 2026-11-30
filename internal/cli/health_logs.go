@@ -116,8 +116,10 @@ func matchLogs(workloads []workloadHealth, patterns []*regexp.Regexp) []logMatch
 				continue
 			}
 			for _, line := range l.Lines {
-				m := logMatch{Pod: l.Pod, Container: l.Container, Line: line}
-				if slices.ContainsFunc(patterns, func(re *regexp.Regexp) bool { return re.MatchString(line) }) && !slices.Contains(matches, m) {
+				if !slices.ContainsFunc(patterns, func(re *regexp.Regexp) bool { return re.MatchString(line) }) {
+					continue
+				}
+				if m := (logMatch{Pod: l.Pod, Container: l.Container, Line: line}); !slices.Contains(matches, m) {
 					matches = append(matches, m)
 				}
 			}
