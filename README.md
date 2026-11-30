@@ -922,11 +922,11 @@ Exit code is 0 when the release status is not a problem status, every workload i
 is listed. It is 2 when the release status is `pending-install`, `pending-upgrade`, `pending-rollback`,
 `uninstalling` or `failed` (its workloads may not reflect the latest revision yet, so the table prints
 a `warning: release is <status>` line), when a checked object is not healthy, or a workload could not be
-read (status `error`), or when a pod with problems is listed. Warning events alone do not cause 2. Errors
+read (status `error`), or when a pod with problems is listed or a log line matches `--fail-on-log`. Warning events alone do not cause 2. Errors
 that stop the command (for example, no such release or no access to the release records) exit 1.
 
 Within one snapshot the output comes in this order: the release line, the objects table, the WAITING FOR line, the pods with
-problems, the warning events and, last, the logs, which are the longest part.
+problems, the log matches of `--fail-on-log`, the warning events and, last, the logs, which are the longest part.
 
 `--logs N` (default `0`, off) adds the last N log lines of the containers that explain a problem, and
 `--all-logs M` (default `0`, off) adds the last M lines of every started container of every pod, init
@@ -1037,6 +1037,33 @@ Logs of backend-aaa (container main, previous run, new lines):
 
 ...
 ```
+
+`--fail-on-log REGEXP` (repeatable, Go RE2 syntax) treats a log line as a problem when it matches any
+pattern. It needs `--logs` or `--all-logs`, and an invalid regexp is rejected before the cluster is contacted.
+Only the lines that `--logs` and `--all-logs` read are matched: with `--logs` alone, only the pods that need
+attention are checked, so use `--all-logs` to check every started container. Lines are matched after the
+cleaning described above, and lines longer than 500 characters are cut before matching. Log read errors are
+not matched. A matching line is listed under `Log matches:` (columns POD, CONTAINER and LINE), after the pods
+with problems and before the warning events. The same line in one container is listed once. Any match makes
+the exit code 2, even when every workload is healthy. With `--wait`, every poll is checked, and the first match
+ends the wait at once with exit code 2, not at `--timeout`:
+
+```console
+$ helm-debug health backend -n prod --all-logs 20 --fail-on-log 'FATAL|panic:'
+Release prod/backend revision 2 (deployed)
+
+KIND        NAMESPACE  NAME     READY  STATUS   DETAILS
+Deployment  prod       backend  3/3    healthy  -
+
+Log matches:
+POD          CONTAINER  LINE
+backend-bbb  main       panic: no database
+
+...
+```
+
+With `-o json` or `-o yaml` the matches are a `logMatches` array of `pod`, `container` and `line`, omitted
+when empty. The check is read-only and needs the same `get` on `pods/log` as `--logs`.
 
 ### images
 

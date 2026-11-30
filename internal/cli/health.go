@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -81,6 +82,13 @@ type podLog struct {
 	more     bool
 }
 
+// logMatch is a log line that matched --fail-on-log.
+type logMatch struct {
+	Pod       string `json:"pod"`
+	Container string `json:"container"`
+	Line      string `json:"line"`
+}
+
 type workloadHealth struct {
 	Kind      string      `json:"kind"`
 	Namespace string      `json:"namespace"`
@@ -112,6 +120,9 @@ type healthResult struct {
 	Events      []healthEvent    `json:"events,omitempty"`
 	EventsError string           `json:"eventsError,omitempty"`
 
+	// LogMatches are the log lines that matched --fail-on-log; any of them makes the release a problem.
+	LogMatches []logMatch `json:"logMatches,omitempty"`
+
 	// WaitingFor are the objects (Kind/Name) that are not healthy, as helm --wait would still be waiting for them.
 	WaitingFor []string `json:"waitingFor,omitempty"`
 }
@@ -127,7 +138,7 @@ func releaseProblem(status string) bool {
 }
 
 func (r *healthResult) problems() bool {
-	if releaseProblem(r.Status) {
+	if releaseProblem(r.Status) || len(r.LogMatches) > 0 {
 		return true
 	}
 	for _, w := range r.Workloads {
@@ -171,10 +182,11 @@ func waitsFor(obj helm.Object, opts healthOptions) bool {
 // healthOptions are the flags that shape one run of the health command.
 type healthOptions struct {
 	revision    int
-	logLines    int  // --logs: lines of log of the pods that need attention; 0 = none
-	allLogs     int  // --all-logs: lines of log of every started container of every pod; 0 = none
-	tail        bool // with --wait: print only log lines that were not shown before
-	waitForJobs bool // --wait-for-jobs: also check Jobs
+	logLines    int              // --logs: lines of log of the pods that need attention; 0 = none
+	allLogs     int              // --all-logs: lines of log of every started container of every pod; 0 = none
+	tail        bool             // with --wait: print only log lines that were not shown before
+	waitForJobs bool             // --wait-for-jobs: also check Jobs
+	failOnLog   []*regexp.Regexp // --fail-on-log: a log line that matches any of them is a problem
 
 	timeout, interval time.Duration
 }
@@ -182,6 +194,7 @@ type healthOptions struct {
 func newHealthCommand(o *Options) *cobra.Command {
 	var revision, logLines, allLogs int
 	var wait, tail, waitForJobs bool
+	var failOnLog []string
 	var timeout, interval time.Duration
 	cmd := &cobra.Command{
 		Use:   "health RELEASE",
@@ -194,6 +207,9 @@ shows the warning events of the last hour for these objects and pods. With --log
 the pods that crash, fail to start or are not ready; --all-logs M shows the last M lines of every
 container of every pod. The two are independent and can be combined: pods that need attention get N
 lines, every other container M. Nothing is changed.
+With --fail-on-log REGEXP (repeatable, Go RE2; needs --logs or --all-logs) a log line that matches is listed
+under "Log matches" and makes the release a problem, even when every workload is healthy; with --wait the
+first match stops the wait at once with exit code 2.
 
 With --wait (-w) it polls until the release is healthy, printing the state again whenever it changes
 (including the log lines when --logs or --all-logs is set), and exits with code 2 if --timeout passes
@@ -205,6 +221,7 @@ release itself is pending, uninstalling or failed.`,
 		Example: `  helm-debug health backend -n prod
   helm-debug health backend -w --logs 20
   helm-debug health backend -w --logs 50 --all-logs 5 --tail
+  helm-debug health backend -w --all-logs 20 --fail-on-log 'FATAL|panic:'
   helm-debug health backend -o json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -233,11 +250,22 @@ release itself is pending, uninstalling or failed.`,
 			if wait && interval <= 0 {
 				return fmt.Errorf("--interval must be positive")
 			}
+			if len(failOnLog) > 0 && logLines == 0 && allLogs == 0 {
+				return fmt.Errorf("--fail-on-log requires --logs or --all-logs")
+			}
+			var patterns []*regexp.Regexp
+			for _, p := range failOnLog {
+				re, err := regexp.Compile(p)
+				if err != nil {
+					return fmt.Errorf("--fail-on-log: invalid regexp %q: %w", p, err)
+				}
+				patterns = append(patterns, re)
+			}
 			c, err := o.NewClients(o)
 			if err != nil {
 				return err
 			}
-			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, timeout: timeout, interval: interval}
+			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, timeout: timeout, interval: interval}
 			if wait {
 				return waitHealth(cmd, o, c, args[0], opts)
 			}
@@ -262,6 +290,7 @@ release itself is pending, uninstalling or failed.`,
 	cmd.Flags().IntVar(&allLogs, "all-logs", 0, "Show the last N log lines of every started container of every pod; --logs sets N for the pods that need attention (0 = off)")
 	cmd.Flags().BoolVar(&waitForJobs, "wait-for-jobs", false, "Also check that Jobs complete, as helm --wait-for-jobs does")
 	cmd.Flags().BoolVar(&tail, "tail", false, "With --wait and --logs/--all-logs: print only log lines not shown before")
+	cmd.Flags().StringArrayVar(&failOnLog, "fail-on-log", nil, "With --logs/--all-logs: treat a log line matching this regexp (Go RE2) as a problem; repeatable")
 	return cmd
 }
 
@@ -311,8 +340,11 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 				last = sig
 			}
 		}
-		if ok || !now.Before(deadline) {
-			if table && !ok {
+		if ok || len(res.LogMatches) > 0 || !now.Before(deadline) {
+			if table && len(res.LogMatches) > 0 {
+				// A matching line will not go away, so there is no point in waiting for the release to heal.
+				fmt.Fprintf(o.Out, "\n[%s +%s] a log line matched --fail-on-log\n", now.Format("15:04:05"), formatAge(now.Sub(start)))
+			} else if table && !ok {
 				fmt.Fprintf(o.Out, "\n[%s +%s] timed out after %s, the release is still unhealthy\n", now.Format("15:04:05"), formatAge(now.Sub(start)), opts.timeout)
 			} else if !table {
 				if err := o.print(res, nil); err != nil {
@@ -475,6 +507,7 @@ func runHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts hea
 			res.WaitingFor = append(res.WaitingFor, w.Kind+"/"+w.Name)
 		}
 	}
+	res.LogMatches = matchLogs(res.Workloads, opts.failOnLog)
 	res.Events, res.EventsError = warningEvents(cmd, c, res.Workloads, pods, o.Now())
 	return res, nil
 }
@@ -765,6 +798,16 @@ func printHealthState(o *Options, w io.Writer, res *healthResult) {
 	}
 	if pods != nil {
 		pods.flush()
+	}
+
+	if len(res.LogMatches) > 0 {
+		fmt.Fprintln(w, "\nLog matches:")
+		mt := newTable(w)
+		mt.add("POD", "CONTAINER", "LINE")
+		for _, m := range res.LogMatches {
+			mt.add(m.Pod, m.Container, o.paint(m.Line, red))
+		}
+		mt.flush()
 	}
 
 	printWarningEvents(o, w, res.Events, res.EventsError)

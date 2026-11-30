@@ -243,6 +243,13 @@ heartbeat) can be hidden; when more lines arrive between two polls than the wind
 `--all-logs` N), the lines in between are not shown. A read error is remembered per stream and printed again
 only when its text changes.
 
+`--fail-on-log` matches the sanitised lines, the same text that is printed. Matching the raw bytes would let
+escape sequences hide a match (`FA\x1b[0mTAL`) or fake one, and the user would see a match they cannot find in
+the output. Only the lines that `--logs` and `--all-logs` read are matched; the check fetches no extra logs.
+With `--wait`, the first poll that sees a match ends the wait, rather than waiting for `--timeout`. A logged line
+does not go away, so waiting for the release to heal cannot change the answer. Log read errors have no lines
+and are not matched.
+
 ## Images
 
 `images` is a separate command rather than a `health` section. `health` follows `helm --wait` semantics and
