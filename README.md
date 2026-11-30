@@ -18,6 +18,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`stuck`** – releases stuck pending, uninstalling or with no deployed revision, and the command that fixes each.
 - **`health`** – readiness of the objects `helm --wait` waits for (workloads, Pods, PVCs, LoadBalancer Services, and Jobs with `--wait-for-jobs`), what is still waiting, crashing pods and recent warning events.
 - **`images`** – declared images of a release revision compared with the images and digests the running pods use, and pods that are not on the latest template yet.
+- **`webhooks`** – validating and mutating admission webhooks that intercept a release revision's objects, with failure policy, ready endpoints and CA expiry, and the ones that fail closed and would block Helm.
 - **`lost-found`** – objects that claim a Helm release which no longer exists in the cluster.
 - **`hooks`** – hooks of a release revision (event, weight, delete policy, last run), leftover hook Jobs and Pods, running hooks, warning events and logs of hook pods.
 - **`list`** – releases with their latest revision, status and chart, like `helm list`.
@@ -1068,6 +1069,36 @@ do not change the exit code. `-o json|yaml` prints the same data per container a
 Exit code 2 when a workload is absent or cannot be read, a container's image mismatches, or a pod is not rolled
 out. Errors such as an unknown release or a bad revision exit with 1.
 
+### webhooks
+
+```console
+$ helm-debug webhooks api -n prod
+Release: api (namespace prod, revision 3)
+
+TYPE        WEBHOOK                                                          POLICY  TIMEOUT  SERVICE                                               READY  CA EXPIRES  OBJECTS  NOTE
+mutating    kyverno-resource-mutating-webhook-cfg/mutate.kyverno.svc-ignore  Ignore  10s      kyverno/kyverno-svc:443                               3      2027-03-14  1        matchConditions not evaluated
+validating  ingress-nginx-admission/validate.nginx.ingress.kubernetes.io     Fail    10s      ingress-nginx/ingress-nginx-controller-admission:443  0      2027-01-01  1        fails closed: no ready endpoints; installed by this release
+```
+
+`webhooks RELEASE [--revision N]` lists the admission webhooks that intercept the objects of a release revision
+(manifest and hooks). A webhook matches an object by its rules (operations CREATE, UPDATE, DELETE, API group,
+resource and scope), its `namespaceSelector` (against the labels of the object's Namespace) and its
+`objectSelector` (against the labels in the manifest). It is listed when it matches an object, or when the
+release installs its configuration. READY counts the ready endpoints behind its Service (`-` when unknown, and
+for `url` webhooks); CA EXPIRES is the expiry of its `caBundle`.
+
+A webhook fails closed when its failure policy is `Fail` and its Service is missing, has no ready endpoints, or
+its CA bundle has expired: every create, update or delete it matches is then rejected. Webhooks with a `url` have
+no endpoints to check: they fail closed only on an expired CA bundle. `-o json|yaml` prints the same data; `--revision`/`-r` checks a
+stored older revision (default latest), not the live objects.
+
+Limits: `matchConditions` (CEL) are not evaluated, so such a webhook is assumed to match (NOTE says so). The
+version is ignored when matching unless the webhook's `matchPolicy` is `Exact`. A Forbidden on namespaces,
+services or endpointslices is a NOTE (`namespace labels unreadable, assumed to match`, `service unreadable`),
+not an error.
+
+Exit code 2 when a webhook fails closed. Errors such as an unknown release or a bad revision exit with 1.
+
 ### argo resources
 
 `argo resources APP -n NS` reads the ArgoCD Application `APP` (`argoproj.io`) from namespace `-n`, usually
@@ -1121,7 +1152,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 |---|---|
 | 0 | No problems (`diff` always exits 0 when it succeeds; `snapshot` exits 0 when it writes the snapshot, even if some parts failed) |
 | 1 | Execution error (no access, release not found, bad flags, snapshot cannot be written, …) |
-| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
+| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
 
@@ -1146,6 +1177,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `audit` | `list` on secrets (or configmaps) in the namespace, or cluster-wide with `-A`, and `get` on the objects of every latest revision |
 | `health` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the Deployments and StatefulSets, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` or `--all-logs` |
 | `images` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the workloads, `list` on pods and replicasets in their namespaces (a failed ReplicaSet list only drops the not-rolled-out check) |
+| `webhooks` | `get`/`list` on secrets (or configmaps) in the release namespace, `list` on validatingwebhookconfigurations and mutatingwebhookconfigurations (admissionregistration.k8s.io), `get` on namespaces (only for webhooks with a `namespaceSelector`), `get` on services and `list` on endpointslices (discovery.k8s.io). A Forbidden on namespaces, services or endpointslices is a note, not an error |
 | `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace, `get` on helmcharts, helmrepositories, gitrepositories, buckets and ocirepositories (source.toolkit.fluxcd.io), on the configmaps and secrets named in `valuesFrom`, and on the helmreleases named in `dependsOn` and, transitively, their `dependsOn` (cycle detection). A Forbidden is reported as a failed check, `cannot check: forbidden`, not as a command error |
 | `argo resources` | `get` on applications.argoproj.io in the Application namespace, `get` on every tracked object |
 | `snapshot` | The union of the commands it runs (`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status`, `argo resources`), plus `list` on the release records (Secrets or ConfigMaps, selected by label) in the release namespace, `list` on events and jobs (for CronJob pods) in the release namespaces, `get` and `list` on pods and `get` on `pods/log`, and optional `create` on selfsubjectreviews (authentication.k8s.io): without it `user` and `groups` are left out of `meta.json` |

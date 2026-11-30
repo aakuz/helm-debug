@@ -78,9 +78,9 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 33–34 | When is `helm lint` useful, what does it check? | ➖ chart structure and rendering, not the cluster; template error context: `helm-debug lint CHART` |
 | 35 | When to use `helm template --debug`? | ➖ rendering; rendered YAML around an error: `helm-debug lint CHART` |
 | 36–37 | `helm template` vs `--dry-run`, client vs server dry-run? | ➖ Helm CLI; helm-debug does not render charts |
-| 38–39 | Why does a chart pass `template`/YAML checks but fail on install? | 🟡 API validation, CRDs, admission, ownership; `resources` shows unknown kinds and ownership, `deprecated` removed APIs, webhooks: #57 |
+| 38–39 | Why does a chart pass `template`/YAML checks but fail on install? | 🟡 API validation, CRDs, admission, ownership; `resources` shows unknown kinds and ownership, `deprecated` removed APIs, webhooks: `webhooks REL` |
 | 40 | Check a chart against the real API server without installing? | ➖ `helm install --dry-run=server`; preview against the release: #17 |
-| 41–45 | Helm vs Kubernetes, rendering vs API, Helm vs application, chart vs values, Helm vs webhook? | 🟡 `history` holds the API error text; `health` shows app failures; webhook detail: #57; template errors: `helm-debug lint CHART` |
+| 41–45 | Helm vs Kubernetes, rendering vs API, Helm vs application, chart vs values, Helm vs webhook? | 🟡 `history` holds the API error text; `health` shows app failures; webhook detail: `webhooks REL`; template errors: `helm-debug lint CHART` |
 | 46 | First Kubernetes object that really broke? | 🟡 `resources`, `health`; what `--wait` was waiting for: `health REL` (WAITING FOR line) |
 | 47 | Minimal reproduction of a broken chart? | 🟡 `values REL --output-file v.yaml` + `manifests REL --output-dir dir` give the exact inputs and output |
 | 48 | Expected vs installed manifest? | ✅ `drift REL` (stored vs live), `diff REL A B` (between revisions) |
@@ -91,7 +91,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 51 | Why can install fail before any object is created? | 🟡 rendering/validation errors (#43), RBAC (#58), webhooks (#57); `history` keeps the reason if a record was written |
+| 51 | Why can install fail before any object is created? | 🟡 rendering/validation errors (#43), RBAC (#58), webhooks (`webhooks REL`); `history` keeps the reason if a record was written |
 | 52–53 | Why is a release stuck in `pending-install`, what to do? | ✅ `stuck -A` (with age and fix: `helm uninstall`) |
 | 54 | `cannot re-use a name that is still in use`? | ✅ `list --all` / `history` show the existing record; `stuck` if it is pending |
 | 55–57 | Were objects created before the failure? Partial installs? | ✅ `resources REL` (present/absent per object) |
@@ -190,9 +190,9 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 222–224 | `no matches for kind`, `resource mapping not found`, `could not find the requested resource`? | ✅ `resources REL` (`unknown-kind` with the error), `deprecated REL` |
 | 225–226 | Is an API resource / version available? | ✅ `deprecated REL` (`not-served` against the connected cluster); `kubectl api-resources` |
 | 227 | Custom resource before its CRD exists? | ✅ `resources` reports `unknown-kind`; CRD checks: `crds REL` |
-| 228–231 | Admission rejection, which webhook, mutation? | 🔧 #57 |
+| 228–231 | Admission rejection, which webhook, mutation? | ✅ `webhooks REL` (validating and mutating, with failure policy and target service) |
 | 232–233 | Why does the installed manifest differ from the live object; SSA/managedFields? | ✅ `drift` compares declared fields only and ignores managedFields and defaults |
-| 234–237 | Gatekeeper/Kyverno, Pod Security Admission? | 🟡 `health` shows `FailedCreate` events from PSA; webhook list: #57 |
+| 234–237 | Gatekeeper/Kyverno, Pod Security Admission? | 🟡 `health` shows `FailedCreate` events from PSA; webhook list: `webhooks REL` |
 | 238 | Works in one cluster, fails in another? | 🔧 #26 (compare releases across contexts); `deprecated` per cluster |
 
 ## 11. Ownership
@@ -290,9 +290,9 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 387–392 | `failed calling webhook`, `context deadline exceeded`, `failurePolicy: Fail`, a chart that blocks its own upgrade? | 🔧 #57 |
+| 387–392 | `failed calling webhook`, `context deadline exceeded`, `failurePolicy: Fail`, a chart that blocks its own upgrade? | ✅ `webhooks REL` (failure policy, and whether the webhook fails closed) |
 | 393 | Why do ingress-nginx admission Jobs show up among hooks? | ✅ `hooks REL` (they are pre-install/upgrade hooks that create the webhook certificate) |
-| 394–398 | Webhook Service endpoints, CA bundle, certificate expiry, `x509: unknown authority`, deleting a webhook configuration? | 🔧 #57 |
+| 394–398 | Webhook Service endpoints, CA bundle, certificate expiry, `x509: unknown authority`, deleting a webhook configuration? | 🟡 `webhooks REL` shows Service endpoints and CA expiry; `x509` errors and deletion are not checked |
 
 ## 21. Kubernetes events and workloads
 
@@ -439,7 +439,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 576–578 | Kyverno/Gatekeeper blocking install; policy violation in Helm output? | 🔧 #57 |
+| 576–578 | Kyverno/Gatekeeper blocking install; policy violation in Helm output? | 🟡 `webhooks REL` shows the policy engine's webhooks and whether they fail closed; the violation text is in `history` |
 | 579–580 | Privileged chart works in dev, not prod; Pod Security Standards? | 🟡 `health` events (`FailedCreate` with the PSA message) |
 | 581–582 | Injected ServiceAccount; mutation and diffs? | ✅ `drift` ignores live-only fields, so injections do not show as drift |
 | 583–584 | Image signature policy; registry allowlist after a successful upgrade? | ✅ `health` (`FailedCreate`, `ErrImagePull` events) |
@@ -469,7 +469,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 605 | Object carries annotations of another release: safe migration? | ✅ `find KIND/NAME`, `resources` (adoption commands) |
 | 606 | Installs locally, fails through Flux? | ✅ `flux status HR` (sources, `valuesFrom`, `dependsOn`); `values REL` |
 | 607 | Works with Helm CLI but not ArgoCD? | ✅ `argo resources APP`; rendering differences are ➖ |
-| 608–609 | `template` passes, `--dry-run=server` fails; dry-run passes, install fails? | 🟡 API/admission/RBAC: `resources`, #57, #58 |
+| 608–609 | `template` passes, `--dry-run=server` fails; dry-run passes, install fails? | 🟡 API/admission/RBAC: `resources`, `webhooks REL`, #58 |
 | 610 | Upgrade succeeded but the app uses the old ConfigMap? | 🟡 `drift REL` (ConfigMap content), pods not restarted: `images REL` (Deployments and StatefulSets; DaemonSets are not checked) |
 | 611 | Values right, manifest right, live object different? | ✅ `drift REL` |
 | 612–613 | Live object right, pod spec old; StatefulSet does not update pods? | ✅ `health` (StatefulSet partition, `OnDelete`); images per pod: `images REL` |
