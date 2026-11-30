@@ -293,6 +293,23 @@ no ready endpoints, or the CA bundle has expired. A URL webhook has no endpoints
 inspect, so only an expired CA bundle makes it fail closed. Configurations installed by the release are always listed, even when no object matches, because
 the release itself is what would break its own install or upgrade. Exit code 2 when any webhook fails closed.
 
+## RBAC checks (can-i)
+
+`can-i` asks the API server, with SelfSubjectAccessReviews, whether the caller may use each verb Helm needs. It
+uses SelfSubjectAccessReview rather than SubjectAccessReview: the global `--as` and `--as-group` flags already make
+the client act as the other user, so the answer is exactly what that user would get, and the caller needs no
+permission to review others. Impersonation itself needs the `impersonate` verb.
+
+The verbs follow what Helm does. Objects: `get` (Helm reads the live object first), `create` (new objects),
+`patch` (upgrades, three-way merge), `delete` (uninstall, objects dropped from the chart and hook delete
+policies). Release records: `get` and `list` (history and lookups), `create` (one per revision), `update`
+(status) and `delete` (pruning old revisions).
+
+Reviews are deduplicated by (group, resource, namespace, verb), so a Secret in the manifest and the release
+records share their reviews. A review has no object name, so RBAC limited to some `resourceNames` is answered as
+denied. Kinds are resolved through the RESTMapper; a kind the cluster does not serve is taken from a CRD the release
+ships, and otherwise guessed with a note, since the guess may be wrong.
+
 ## Flux HelmReleases
 
 `flux status` reads the HelmRelease CR to resolve the release name and storage namespace and to show its

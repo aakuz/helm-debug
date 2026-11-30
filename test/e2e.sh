@@ -292,4 +292,25 @@ webhook Fail
 expect_out 2 'fails closed: service not found' "$BIN" webhooks demo -n "$NS"
 kubectl delete validatingwebhookconfiguration e2e-guard
 
+# RBAC: the e2e user is cluster-admin. A ServiceAccount (impersonated) that may only read the release records
+# (which can-i itself needs) is denied every write Helm makes.
+kubectl -n "$NS" apply -f - <<EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: reader}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: records-reader}
+rules: [{apiGroups: [""], resources: [secrets], verbs: [get, list]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: records-reader}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: records-reader}
+subjects: [{kind: ServiceAccount, name: reader, namespace: $NS}]
+EOF
+expect_out 0 'All verbs Helm needs are allowed' "$BIN" can-i demo -n "$NS"
+expect_out 2 'create,patch,delete' "$BIN" can-i demo -n "$NS" --as "system:serviceaccount:$NS:reader"
+
 [ "$failures" = 0 ] && echo "e2e: all checks passed" || { echo "e2e: $failures check(s) failed"; exit 1; }

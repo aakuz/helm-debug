@@ -19,6 +19,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`health`** – readiness of the objects `helm --wait` waits for (workloads, Pods, PVCs, LoadBalancer Services, and Jobs with `--wait-for-jobs`), what is still waiting, crashing pods and recent warning events.
 - **`images`** – declared images of a release revision compared with the images and digests the running pods use, and pods that are not on the latest template yet.
 - **`webhooks`** – validating and mutating admission webhooks that intercept a release revision's objects, with failure policy, ready endpoints and CA expiry, and the ones that fail closed and would block Helm.
+- **`can-i`** – whether the current user (or the one given by `--as`) has every verb Helm needs to install, upgrade or uninstall a release revision, per resource and namespace, and which verbs are denied.
 - **`lost-found`** – objects that claim a Helm release which no longer exists in the cluster.
 - **`hooks`** – hooks of a release revision (event, weight, delete policy, last run), leftover hook Jobs and Pods, running hooks, warning events and logs of hook pods.
 - **`list`** – releases with their latest revision, status and chart, like `helm list`.
@@ -1099,6 +1100,38 @@ not an error.
 
 Exit code 2 when a webhook fails closed. Errors such as an unknown release or a bad revision exit with 1.
 
+### can-i
+
+```console
+$ helm-debug can-i api -n prod --as system:serviceaccount:ci:deployer
+Release: api (namespace prod, revision 3)
+As: system:serviceaccount:ci:deployer
+
+RESOURCE                                NAMESPACE  SCOPE       KINDS        DENIED
+clusterroles.rbac.authorization.k8s.io  -          cluster     ClusterRole  create,patch,delete
+deployments.apps                        prod       namespaced  Deployment   -
+secrets                                 prod       namespaced  (records)    -
+
+note: lookup calls in templates read objects that are not in the manifest; they are not checked
+```
+
+`can-i RELEASE [--revision N]` checks the verbs Helm needs for a release revision (default latest). For every
+object of the revision (manifest and hooks) it checks `get`, `create`, `patch` and `delete`. For the release
+records (Secrets, or ConfigMaps with `--storage configmap`) in the release namespace it checks `get`, `list`,
+`create`, `update` and `delete`. Each row is one resource in one namespace, with the kinds it covers. A kind the
+cluster does not serve is resolved from the CustomResourceDefinition the release ships; otherwise the resource
+name is guessed and a note says so.
+
+To check another user, use the global `--as` and `--as-group` flags: the whole client then acts as that user.
+Impersonation itself needs the `impersonate` permission, and that user must be able to read the release records,
+which are read as them too. The checks are SelfSubjectAccessReviews, which the API
+server only evaluates, so nothing changes in the cluster.
+
+Limits: `lookup` calls in templates are not checked. A review has no object name, so RBAC that grants a verb
+only for some `resourceNames` shows as denied.
+
+Exit code 2 when any verb is denied. Errors such as an unknown release or a bad revision exit with 1.
+
 ### argo resources
 
 `argo resources APP -n NS` reads the ArgoCD Application `APP` (`argoproj.io`) from namespace `-n`, usually
@@ -1152,7 +1185,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 |---|---|
 | 0 | No problems (`diff` always exits 0 when it succeeds; `snapshot` exits 0 when it writes the snapshot, even if some parts failed) |
 | 1 | Execution error (no access, release not found, bad flags, snapshot cannot be written, …) |
-| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
+| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), a verb Helm needs is denied (`can-i`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
 
@@ -1178,6 +1211,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `health` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the Deployments and StatefulSets, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` or `--all-logs` |
 | `images` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the workloads, `list` on pods and replicasets in their namespaces (a failed ReplicaSet list only drops the not-rolled-out check) |
 | `webhooks` | `get`/`list` on secrets (or configmaps) in the release namespace, `list` on validatingwebhookconfigurations and mutatingwebhookconfigurations (admissionregistration.k8s.io), `get` on namespaces (only for webhooks with a `namespaceSelector`), `get` on services and `list` on endpointslices (discovery.k8s.io). A Forbidden on namespaces, services or endpointslices is a note, not an error |
+| `can-i` | `get`/`list` on secrets (or configmaps) in the release namespace (the release records), `create` on selfsubjectaccessreviews (authorization.k8s.io; every authenticated user has it by default through system:basic-user), `impersonate` on users, groups and serviceaccounts when `--as` or `--as-group` is used |
 | `flux status` | `get` on helmreleases.helm.toolkit.fluxcd.io in the HelmRelease namespace, `list` on secrets (or configmaps) in the storage namespace, `get` on helmcharts, helmrepositories, gitrepositories, buckets and ocirepositories (source.toolkit.fluxcd.io), on the configmaps and secrets named in `valuesFrom`, and on the helmreleases named in `dependsOn` and, transitively, their `dependsOn` (cycle detection). A Forbidden is reported as a failed check, `cannot check: forbidden`, not as a command error |
 | `argo resources` | `get` on applications.argoproj.io in the Application namespace, `get` on every tracked object |
 | `snapshot` | The union of the commands it runs (`history`, `values`, `manifests`, `resources`, `drift`, `health`, `hooks`, `flux status`, `argo resources`), plus `list` on the release records (Secrets or ConfigMaps, selected by label) in the release namespace, `list` on events and jobs (for CronJob pods) in the release namespaces, `get` and `list` on pods and `get` on `pods/log`, and optional `create` on selfsubjectreviews (authentication.k8s.io): without it `user` and `groups` are left out of `meta.json` |
