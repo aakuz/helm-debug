@@ -242,12 +242,18 @@ func (r *ciFixReviews) wantReadOnly(t *testing.T, c *cluster) {
 // Setup writes on the kube fake are forgotten first, so wantReadOnly sees only the command's calls.
 func ciFixRun(t *testing.T, c *cluster, drv string, args ...string) (string, error) {
 	t.Helper()
+	return ciFixRunIn(t, c, "prod", drv, args...)
+}
+
+// ciFixRunIn is ciFixRun with the clients' namespace (-n, where the records are read) set to ns.
+func ciFixRunIn(t *testing.T, c *cluster, ns, drv string, args ...string) (string, error) {
+	t.Helper()
 	var out bytes.Buffer
 	off := false
 	o := NewOptions()
 	o.Out, o.ErrOut, o.Now, o.Color = &out, &bytes.Buffer{}, func() time.Time { return now }, &off
 	o.NewClients = func(*Options) (*Clients, error) {
-		cl := c.clients("prod")
+		cl := c.clients(ns)
 		cl.Store.Driver = drv
 		c.kube.ClearActions()
 		return cl, nil
@@ -934,5 +940,116 @@ func TestCanIReviewError(t *testing.T) {
 	_, err := ciFixText(t, c)
 	if err == nil || errors.Is(err, ErrProblems) || !strings.Contains(err.Error(), "the server is on fire") {
 		t.Fatalf("want the review error, got %v", err)
+	}
+}
+
+// The records row names the namespace the records were read from (-n), which may differ from the release namespace.
+func TestCanIRecordsInStorageNamespace(t *testing.T) {
+	t.Parallel()
+	manifest := `---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared
+  namespace: other
+`
+	c := newCluster(t)
+	c.releaseStoredIn("flux", "api", "apps", 1, common.StatusDeployed, manifest, nil)
+	rv := ciFixAuthorizer(c, nil)
+	out, err := ciFixRunIn(t, c, "flux", helm.StorageSecret, "api", "-n", "flux", "-o", "json")
+	wantProblems(t, err, false)
+	var res ciFixResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	wantIDs := []string{
+		"/configmaps/other namespaced [ConfigMap]",
+		"apps/deployments/apps namespaced [Deployment]",
+		"/secrets/flux namespaced records []",
+	}
+	if got := res.ids(); !slices.Equal(got, wantIDs) {
+		t.Errorf("rows =\n  %q\nwant\n  %q", got, wantIDs)
+	}
+	var want []string
+	want = append(want, ciFixAllKeys("", "configmaps", "other", ciFixObjectVerbs)...)
+	want = append(want, ciFixAllKeys("apps", "deployments", "apps", ciFixObjectVerbs)...)
+	want = append(want, ciFixAllKeys("", "secrets", "flux", ciFixRecordsVerbs)...)
+	rv.wantReviews(t, want)
+	rv.wantReadOnly(t, c)
+}
+
+// Rows sort field by field: cluster-scoped first, then group, resource and namespace; records last. Joining the
+// fields into one string would sort group foo.io.x before foo.io, since '.' < '/'.
+func TestCanIRowOrder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		manifest string
+		wantIDs  []string
+	}{
+		{"group is a prefix of another", `---
+apiVersion: foo.io.x/v1
+kind: Thing
+metadata:
+  name: b
+---
+apiVersion: foo.io/v1
+kind: Thing
+metadata:
+  name: a
+`, []string{
+			"foo.io/things/prod namespaced [Thing]",
+			"foo.io.x/things/prod namespaced [Thing]",
+			"/secrets/prod namespaced records []",
+		}},
+		{"same group and resource, namespaces differ", `---
+apiVersion: foo.io/v1
+kind: Thing
+metadata:
+  name: b
+  namespace: a.b
+---
+apiVersion: foo.io/v1
+kind: Thing
+metadata:
+  name: a
+  namespace: a
+`, []string{
+			"foo.io/things/a namespaced [Thing]",
+			"foo.io/things/a.b namespaced [Thing]",
+			"/secrets/prod namespaced records []",
+		}},
+		{"cluster-scoped before namespaced", `---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: a
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: b
+`, []string{
+			"rbac.authorization.k8s.io/clusterroles/ cluster [ClusterRole]",
+			"/configmaps/prod namespaced [ConfigMap]",
+			"/secrets/prod namespaced records []",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := ciFixCluster(t, tt.manifest)
+			ciFixAuthorizer(c, nil)
+			res, err := ciFixJSON(t, c)
+			wantProblems(t, err, false)
+			if got := res.ids(); !slices.Equal(got, tt.wantIDs) {
+				t.Errorf("rows =\n  %q\nwant\n  %q", got, tt.wantIDs)
+			}
+		})
 	}
 }

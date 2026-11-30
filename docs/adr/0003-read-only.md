@@ -29,4 +29,6 @@ after the full output has been printed.
 - 2026-11-30: `snapshot` makes one SelfSubjectReview create. It persists nothing and only reports the caller's
   identity. It is optional: if the server refuses it, the user is left out of `meta.json`, so the read-only
   guarantee holds.
-- 2026-11-30: can-i creates SelfSubjectAccessReviews. The API server evaluates and answers them without persisting anything, so the read-only guarantee holds.
+- 2026-11-30: `can-i` creates SelfSubjectAccessReviews. The API server evaluates and answers them without
+  persisting anything, so the read-only guarantee holds. It needs `create` on selfsubjectaccessreviews, which
+  every authenticated user has by default, besides `get` and `list`.

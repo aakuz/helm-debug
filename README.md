@@ -1117,7 +1117,7 @@ note: lookup calls in templates read objects that are not in the manifest; they 
 
 `can-i RELEASE [--revision N]` checks the verbs Helm needs for a release revision (default latest). For every
 object of the revision (manifest and hooks) it checks `get`, `create`, `patch` and `delete`. For the release
-records (Secrets, or ConfigMaps with `--storage configmap`) in the release namespace it checks `get`, `list`,
+records (Secrets, or ConfigMaps with `--storage configmap`) in the namespace they are read from (`-n`) it checks `get`, `list`,
 `create`, `update` and `delete`. Each row is one resource in one namespace, with the kinds it covers. A kind the
 cluster does not serve is resolved from the CustomResourceDefinition the release ships; otherwise the resource
 name is guessed and a note says so.
@@ -1128,7 +1128,8 @@ which are read as them too. The checks are SelfSubjectAccessReviews, which the A
 server only evaluates, so nothing changes in the cluster.
 
 Limits: `lookup` calls in templates are not checked. A review has no object name, so RBAC that grants a verb
-only for some `resourceNames` shows as denied.
+only for some `resourceNames` shows as denied. Only the verbs of applying the manifest are checked: `--wait`,
+`--wait-for-jobs` and hooks also need `list` and `watch`, and `--force-replace` needs `update`.
 
 Exit code 2 when any verb is denied. Errors such as an unknown release or a bad revision exit with 1.
 

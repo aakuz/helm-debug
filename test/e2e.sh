@@ -311,6 +311,7 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: records-reader}
 subjects: [{kind: ServiceAccount, name: reader, namespace: $NS}]
 EOF
 expect_out 0 'All verbs Helm needs are allowed' "$BIN" can-i demo -n "$NS"
-expect_out 2 'create,patch,delete' "$BIN" can-i demo -n "$NS" --as "system:serviceaccount:$NS:reader"
+expect_out 2 'namespaced +ConfigMap +get,create,patch,delete' "$BIN" can-i demo -n "$NS" --as "system:serviceaccount:$NS:reader"
+expect_out 2 '\(records\) +create,update,delete' "$BIN" can-i demo -n "$NS" --as "system:serviceaccount:$NS:reader"
 
 [ "$failures" = 0 ] && echo "e2e: all checks passed" || { echo "e2e: $failures check(s) failed"; exit 1; }

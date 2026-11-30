@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -67,7 +69,8 @@ update and delete. A kind that is not served by the cluster is resolved from the
 release itself ships; otherwise the resource name is guessed and a note says so.
 
 Limits: lookup calls in templates read objects that are not in the manifest, so they cannot be known and are
-not checked.
+not checked. Only the verbs of applying the manifest are checked: --wait, --wait-for-jobs and hooks also watch
+objects (list, watch), and --force-replace uses update.
 
 To check another user, use the global kubectl flags --as and --as-group: they make the whole client impersonate
 that user, so the answers are theirs. Impersonation itself needs the impersonate permission, and the
@@ -209,7 +212,8 @@ func runCanI(ctx context.Context, o *Options, c *Clients, name string, revision 
 	if c.Store.Driver == helm.StorageConfigMap {
 		recordsResource = "configmaps"
 	}
-	records := canIKey{resource: recordsResource, namespace: rel.Namespace, records: true}
+	// The records live where they were read from, which differs from the release namespace with e.g. Flux storageNamespace.
+	records := canIKey{resource: recordsResource, namespace: c.Namespace, records: true}
 	b.clusterScoped[records] = false
 
 	keys := make([]canIKey, 0, len(b.clusterScoped))
@@ -229,7 +233,7 @@ func runCanI(ctx context.Context, o *Options, c *Clients, name string, revision 
 			}
 			return 1
 		}
-		return strings.Compare(x.group+"/"+x.resource+"/"+x.namespace, y.group+"/"+y.resource+"/"+y.namespace)
+		return cmp.Or(strings.Compare(x.group, y.group), strings.Compare(x.resource, y.resource), strings.Compare(x.namespace, y.namespace))
 	})
 
 	// Rows of one resource and namespace share reviews, e.g. a Secret in the manifest and the Secret release records.
@@ -259,7 +263,7 @@ func runCanI(ctx context.Context, o *Options, c *Clients, name string, revision 
 			r, ok := cache[a]
 			if !ok {
 				if r, err = c.Cluster.CanI(ctx, a); err != nil {
-					return nil, fmt.Errorf("checking %s %s: %w", verb, k.resource, err)
+					return nil, fmt.Errorf("checking %s on %s (group %q, namespace %q): %w", verb, k.resource, k.group, k.namespace, err)
 				}
 				cache[a] = r
 			}
@@ -276,13 +280,7 @@ func runCanI(ctx context.Context, o *Options, c *Clients, name string, revision 
 		}
 		res.Rows = append(res.Rows, row)
 	}
-	res.Notes = append([]string{noteLookup}, slices.Sorted(func(yield func(string) bool) {
-		for n := range notServed {
-			if !yield(n) {
-				return
-			}
-		}
-	})...)
+	res.Notes = append([]string{noteLookup}, slices.Sorted(maps.Keys(notServed))...)
 	return res, nil
 }
 
