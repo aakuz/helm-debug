@@ -163,7 +163,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | 167–172 | `default`, nil pointers, safe nested access, `required`? | ➖ template authoring |
 | 173–176 | `values.schema.json`, `--skip-schema-validation`? | ➖ Helm CLI |
 | 177–179 | Is a values key a typo, or removed by the new chart version? Why is my value ignored? | 🟡 `values REL --unknown` reports keys the chart does not define, with a hint for typos; subchart keys are not checked, and whether a template reads a key cannot be proven offline |
-| 180 | A value works with `helm template` but not through Flux/Argo? | 🟡 `values REL` shows what Flux actually passed; Flux `valuesFrom` checks: #56 |
+| 180 | A value works with `helm template` but not through Flux/Argo? | ✅ `values REL` shows what Flux actually passed; `flux status HR` checks `valuesFrom` |
 
 ## 8. Go templates
 
@@ -263,7 +263,7 @@ check `stuck` (it suggests a rollback to the last good revision) and back up the
 | # | Question | Answer with helm-debug |
 |---|---|---|
 | 351–364 | OCI vs classic repos, login, `manifest unknown`, tags vs versions, digests, rate limits, credential helpers, ECR, token expiry? | ➖ client-side Helm |
-| 365 | Flux and `OCIRepository`? | 🔧 #56 (source readiness in `flux status`) |
+| 365 | Flux and `OCIRepository`? | ✅ `flux status HR` (the OCIRepository is checked in the source chain) |
 
 ## 18. Namespaces
 
@@ -399,11 +399,11 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 513 | Problem in the HelmRelease or the chart? | ✅ `flux status HR` (conditions next to Helm history) |
 | 514–520 | `.status.conditions`, `Reconciling`, `Ready=False`, `InstallFailed`, `UpgradeFailed`, `TestFailed`, `Stalled`? | ✅ `flux status HR` |
 | 521–522 | HelmRelease events; helm-controller logs? | ➖ `kubectl events --for helmrelease/HR`, `flux logs` |
-| 523–526 | `lastAttemptedRevision`, `lastAttemptedReleaseAction`, failure counters, reset? | 🔧 #56 |
+| 523–526 | `lastAttemptedRevision`, `lastAttemptedReleaseAction`, failure counters, reset? | ✅ `flux status HR`; resetting the counters is ➖ Flux CLI |
 | 527–529 | `flux reconcile`, force, reset remediation? | ➖ Flux CLI |
-| 530–533 | Install/upgrade remediation, rollback vs uninstall, `RetryOnFailure`? | 🔧 #56 (shows the configured remediation and what happens next) |
-| 534–539 | `valuesFrom` missing ConfigMap/Secret; HelmRepository/HelmChart/OCIRepository not Ready? | 🔧 #56 |
-| 540–541 | `dependsOn` blocking; dependency cycles? | 🔧 #56 |
+| 530–533 | Install/upgrade remediation, rollback vs uninstall, `RetryOnFailure`? | ✅ `flux status HR` (the configured remediation and what happens next) |
+| 534–539 | `valuesFrom` missing ConfigMap/Secret; HelmRepository/HelmChart/OCIRepository not Ready? | ✅ `flux status HR` |
+| 540–541 | `dependsOn` blocking; dependency cycles? | ✅ `flux status HR` |
 | 542–543 | Failed uninstall of a HelmRelease; disabling hooks for uninstall? | 🟡 `flux status`, `hooks`; a release left `uninstalling`: `stuck` (retry with `--no-hooks`); finalizers: `resources` (`terminating`) |
 | 544 | CRD `Create`/`CreateReplace` policy? | ✅ `crds REL` shows the resulting CRD state |
 | 545–546 | Manual `helm upgrade` of a Flux release; next reconcile? | ✅ `history` shows the manual revision; `flux status` the reconciliation |
@@ -467,7 +467,7 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 | 603 | Record shows a pending operation but no Helm process exists? | ✅ `stuck` |
 | 604 | Old API removed after a Kubernetes upgrade? | ✅ `deprecated REL`; fix with `helm-mapkubeapis` |
 | 605 | Object carries annotations of another release: safe migration? | ✅ `find KIND/NAME`, `resources` (adoption commands) |
-| 606 | Installs locally, fails through Flux? | 🟡 `flux status`, `values REL`; sources and `valuesFrom`: #56 |
+| 606 | Installs locally, fails through Flux? | ✅ `flux status HR` (sources, `valuesFrom`, `dependsOn`); `values REL` |
 | 607 | Works with Helm CLI but not ArgoCD? | ✅ `argo resources APP`; rendering differences are ➖ |
 | 608–609 | `template` passes, `--dry-run=server` fails; dry-run passes, install fails? | 🟡 API/admission/RBAC: `resources`, #57, #58 |
 | 610 | Upgrade succeeded but the app uses the old ConfigMap? | 🟡 `drift REL` (ConfigMap content), pods not restarted: `images REL` (Deployments and StatefulSets; DaemonSets are not checked) |

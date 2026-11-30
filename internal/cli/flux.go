@@ -30,14 +30,20 @@ type fluxCondition struct {
 }
 
 type fluxStatusResult struct {
-	HelmRelease      string          `json:"helmRelease"`
-	ReleaseName      string          `json:"releaseName"`
-	ReleaseNamespace string          `json:"releaseNamespace"`
-	StorageNamespace string          `json:"storageNamespace"`
-	Conditions       []fluxCondition `json:"conditions"`
-	Revisions        []historyRow    `json:"revisions"`
-	Fix              string          `json:"fix,omitempty"`
-	Warning          string          `json:"warning,omitempty"`
+	HelmRelease                string          `json:"helmRelease"`
+	ReleaseName                string          `json:"releaseName"`
+	ReleaseNamespace           string          `json:"releaseNamespace"`
+	StorageNamespace           string          `json:"storageNamespace"`
+	Conditions                 []fluxCondition `json:"conditions"`
+	Revisions                  []historyRow    `json:"revisions"`
+	LastAttemptedRevision      string          `json:"lastAttemptedRevision,omitempty"`
+	LastAttemptedReleaseAction string          `json:"lastAttemptedReleaseAction,omitempty"`
+	Remediation                fluxRemediation `json:"remediation"`
+	Sources                    []fluxCheck     `json:"sources"`
+	ValuesFrom                 []fluxCheck     `json:"valuesFrom"`
+	DependsOn                  []fluxCheck     `json:"dependsOn"`
+	Fix                        string          `json:"fix,omitempty"`
+	Warning                    string          `json:"warning,omitempty"`
 }
 
 func newFluxCommand(o *Options) *cobra.Command {
@@ -57,8 +63,13 @@ func newFluxStatusCommand(o *Options) *cobra.Command {
 		Long: `Resolve a Flux HelmRelease (helm.toolkit.fluxcd.io) to its Helm release and show the HelmRelease conditions
 together with the release revisions, in the same format and order as history. -n is the namespace of the HelmRelease.
 
+Also shows what helm-controller will do after the last failure (retries, remediation), the chain of sources the chart
+comes from (HelmChart and its repository, or chartRef), whether each valuesFrom ConfigMap or Secret exists and has its
+key (values are never read or printed), and whether each dependsOn HelmRelease exists and is Ready, including
+dependency cycles. The readyExpr of a dependsOn entry is not evaluated. Only get requests are made.
+
 Exits with code 2 when the Ready condition is missing or not True, the latest revision is failed or pending,
-or no release records exist.`,
+no release records exist, or any source, valuesFrom or dependsOn check fails.`,
 		Example: `  helm-debug flux status podinfo -n flux-system`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -85,7 +96,11 @@ or no release records exist.`,
 				HelmRelease: c.Namespace + "/" + args[0], ReleaseName: relName, ReleaseNamespace: relNs, StorageNamespace: storageNs,
 				Conditions: fluxConditions(hr), Revisions: []historyRow{},
 			}
-			problems := !fluxReady(res.Conditions)
+			k := &fluxChecker{dyn: c.Cluster.Dynamic, mapper: c.Cluster.Mapper, ns: c.Namespace, cache: map[string]fetched{}}
+			if err := k.fill(cmd.Context(), hr, &res); err != nil {
+				return err
+			}
+			problems := !fluxReady(res.Conditions) || res.checksFailed()
 			rels, err := c.Store.History(relName, storageNs)
 			switch {
 			case errors.Is(err, helm.ErrReleaseNotFound):
@@ -189,6 +204,7 @@ func printFluxStatus(o *Options, w io.Writer, res fluxStatusResult) {
 		t.add(c.Type, o.paint(c.Status, color), c.Reason, c.Message)
 	}
 	t.flush()
+	printFluxChecks(o, w, res)
 	if res.Warning != "" {
 		fmt.Fprintf(w, "\n%s %s\n", o.paint("warning:", yellow), res.Warning)
 		return

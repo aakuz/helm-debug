@@ -6,6 +6,9 @@ Storage namespace: flux
 TYPE   STATUS  REASON         MESSAGE
 Ready  False   UpgradeFailed  Helm upgrade failed: timed out waiting for the condition
 
+Remediation:       upgrade failures 0/0, install failures 0/0, strategy rollback, remediateLastFailure false
+Next:              none
+
 REVISION  UPDATED              STATUS    CHART          APP VERSION  DESCRIPTION
 1         2026-10-18 03:00:00  deployed  podinfo-1.1.0  2.0          -
 2         2026-10-18 04:00:00  failed    podinfo-1.2.0  2.0          Upgrade "podinfo" failed: timed out waiting for the condition

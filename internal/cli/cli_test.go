@@ -71,6 +71,8 @@ type cluster struct {
 	serverVersion string
 	// extraKinds are served by the fake API server in addition to kinds.
 	extraKinds []kindInfo
+	// dynamicReactors run on the fake dynamic client right after it is built, e.g. to make some calls fail.
+	dynamicReactors []func(*dynamicfake.FakeDynamicClient)
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -184,6 +186,10 @@ func (c *cluster) clients(namespace string) *Clients {
 	if c.serverVersion != "" {
 		disc.FakedServerVersion = &version.Info{GitVersion: c.serverVersion}
 	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, c.live...)
+	for _, r := range c.dynamicReactors {
+		r(dyn)
+	}
 	return &Clients{
 		Store: &helm.Store{
 			Kube:     c.kube,
@@ -191,7 +197,7 @@ func (c *cluster) clients(namespace string) *Clients {
 			Driver:   helm.StorageSecret,
 		},
 		Cluster: &kube.Cluster{
-			Dynamic:   dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, c.live...),
+			Dynamic:   dyn,
 			Mapper:    mapper,
 			Discovery: disc,
 			Metadata:  metaClient,

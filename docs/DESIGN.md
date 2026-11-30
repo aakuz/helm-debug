@@ -275,12 +275,20 @@ mismatch, a digest-pinned image that runs another digest, an absent workload or 
 
 ## Flux HelmReleases
 
-`flux status` reads the HelmRelease CR only to resolve the release name and storage namespace and to
-show its conditions. The name is `spec.releaseName`, else `[targetNamespace-]name`, shortened when
-longer than 53 characters; the storage namespace is `spec.storageNamespace`, else the HelmRelease
-namespace. The history itself still comes from the release records, in the same format as `history`.
-Exit code 2: the Ready condition is missing or not True, the latest revision is failed or pending,
-or there are no release records.
+`flux status` reads the HelmRelease CR to resolve the release name and storage namespace and to show its
+conditions. The name is `spec.releaseName`, else `[targetNamespace-]name`, shortened when longer than 53
+characters; the storage namespace is `spec.storageNamespace`, else the HelmRelease namespace. The history
+itself still comes from the release records, in the same format as `history`. Objects it checks (sources,
+`valuesFrom`, `dependsOn`) are fetched with get only, and kinds are resolved by group and kind through the
+RESTMapper, so the check does not depend on the served API version. A missing CRD, a missing object or a
+Forbidden becomes a failed check rather than a command error. Only the key names of `valuesFrom` objects are
+inspected, never their values. Remediation `next` is derived from the counters of `lastAttemptedReleaseAction`
+with Flux's defaults: `remediateLastFailure` is false for install and, for upgrade, true when `retries` is
+above 0; the strategy is `rollback`; negative retries are unlimited; `RetryOnFailure` skips remediation. An
+OCI HelmRepository without a Ready condition is fine, since Flux does not reconcile it. `dependsOn` cycles are
+found by walking the dependencies transitively, fetching each HelmRelease once. Exit code 2: the Ready condition
+is missing or not True, the latest revision is failed or pending, there are no release records, or a source,
+`valuesFrom` or `dependsOn` check fails.
 
 ## ArgoCD Applications
 
