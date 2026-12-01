@@ -34,6 +34,7 @@ recovery. With `helm-debug`:
 | Did someone change them | `helm-debug drift REL` |
 | Are the workloads healthy, and why not | `helm-debug health REL --logs 50` |
 | Did a hook block the operation | `helm-debug hooks REL` |
+| Why did `helm test` fail | `helm-debug tests REL --logs 50` |
 | Will the next Kubernetes version break it | `helm-debug deprecated REL --target-version 1.32` |
 | Who owns this object | `helm-debug find KIND/NAME -A` |
 | What is left of deleted releases | `helm-debug lost-found -A`, `helm-debug audit -A` |
@@ -422,10 +423,13 @@ The permissions helm-debug itself needs are listed in [README → RBAC](../READM
 
 | # | Question | Answer with helm-debug |
 |---|---|---|
-| 559–561 | What `helm test` does; how a chart defines tests; where results are? | ✅ `hooks REL` (event `test`, phase, last run) |
-| 562 | Logs of a test pod? | 🔧 #47 |
+| 559–561 | What `helm test` does; how a chart defines tests; where results are? | ✅ `hooks REL` (event `test`, phase, last run), `tests REL` (result, duration, exit code per test) |
+| 562 | Logs of a test pod? | ✅ `tests REL --logs N` |
 | 563 | What happens to test objects? | ✅ `hooks` (delete policy, `orphan`) |
 | 564–567 | Does a failed test fail the release; GitOps and tests; smoke tests? | 🟡 `flux status` shows `TestFailed`; testing strategy is ➖ |
+
+`helm test` prints only whether each test passed or failed, so the log is the reason. `helm-debug tests REL --logs 50`
+shows it, and `tests REL --wait` follows a test run that was started elsewhere.
 
 ## 34. Post-renderers
 

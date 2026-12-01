@@ -127,6 +127,8 @@ expect 1 "$BIN" lint "$TMP/nope"
 expect 0 "$BIN" health demo -n "$NS"
 expect 0 "$BIN" health demo -n "$NS" --wait --timeout 60s
 expect 0 "$BIN" hooks demo -n "$NS"
+# The only test hook of demo is a PodDisruptionBudget, which helm test does not run.
+expect_out 0 'no test hooks' "$BIN" tests demo -n "$NS"
 expect 0 "$BIN" deprecated demo -n "$NS"
 expect 0 "$BIN" deprecated demo -n "$NS" --target-version 1.25
 expect 0 "$BIN" audit -n "$NS"

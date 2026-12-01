@@ -269,6 +269,28 @@ a write leave DIR, and on Windows reserved device names such as `NUL` are refuse
 since the user chose it. Errors name paths relative to DIR. Logs can hold secrets, so directories are created
 with mode 0700 and files with mode 0600, as `snapshot` does.
 
+## Tests
+
+`helm test` prints only whether each test passed or failed. The reason is in the log of the test pod, and the
+pod may be gone by the time someone looks, so `tests` reads the test objects, their pods, their events and
+their logs in one command. It looks only at test hooks that are Pods or Jobs, the kinds `helm test` runs.
+
+The live object decides the result first: a running test is `running`, and a finished one takes its outcome
+from its pod or Job. When the object was deleted, the phase Helm recorded for the last run (`Succeeded` or
+`Failed`) is all that is left, and the result comes from it. With no record the test was never created, which
+is `not run`. A failed lookup is `error`.
+
+`not run` is not a problem, so the exit code stays 0. `--wait` does not treat it that way: Helm runs the test
+hooks one after another, so a `not run` test may still be about to run, and `--wait` keeps polling until none
+is left.
+
+A Job can retry with new pods, so the exit code comes from the newest pod only. An older failed pod must not
+decide the result of a Job that later succeeded. The duration still covers all its pods.
+
+The command cannot tell an earlier run from a new one. It sees the pod that is there, and a pod is replaced
+only when `helm test` runs the test again. So a finished test counts as finished until then, and `--wait`
+started before a new run can return with the result of the earlier one.
+
 ## Images
 
 `images` is a separate command rather than a `health` section. `health` follows `helm --wait` semantics and
