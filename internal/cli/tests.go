@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -227,7 +228,9 @@ func recordedResult(phase string) string {
 }
 
 // testExitCode is the first non-zero exit code of the regular containers of the newest pod, else the first
-// zero one. Init containers are left out: their exit code is not the test's.
+// zero one. A container's code is that of its current terminated state or, when it was restarted, of its
+// last one: a crash-looping container's failed run is only in its last state. Init containers are left
+// out: their exit code is not the test's.
 func testExitCode(pods []corev1.Pod) *int {
 	if len(pods) == 0 {
 		return nil
@@ -237,6 +240,9 @@ func testExitCode(pods []corev1.Pod) *int {
 	var zero *int
 	for _, cs := range newest.Status.ContainerStatuses {
 		term := cs.State.Terminated
+		if term == nil {
+			term = cs.LastTerminationState.Terminated
+		}
 		if term == nil {
 			continue
 		}
@@ -302,6 +308,8 @@ func printTestsState(o *Options, w io.Writer, res *testsResult) {
 			color = red
 		case testRunning:
 			color = yellow
+		case testSucceeded:
+			color = green
 		}
 		t.add(r.Name, r.Kind, o.paint(r.Result, color), duration, exit, testDetails(r))
 	}
@@ -354,8 +362,8 @@ func waitTests(cmd *cobra.Command, o *Options, c *Clients, name string, opts tes
 			if seen != nil {
 				fresh = seen.newsOfTests(res)
 			}
-			changed := string(sig) != string(last)
-			if changed || seen != nil && slices.ContainsFunc(fresh.Tests, func(t testRow) bool { return len(t.Logs) > 0 }) {
+			changed := !bytes.Equal(sig, last)
+			if changed || seen != nil && hasTestLogs(fresh) {
 				if last != nil {
 					fmt.Fprintln(o.Out)
 				}
@@ -404,16 +412,16 @@ func testsSignature(res *testsResult, withLogs bool) []byte {
 			rows[i].Logs = nil
 		}
 	}
-	events := make([]string, len(res.Events))
-	for i, e := range res.Events {
-		events[i] = e.Object + "|" + e.Reason + "|" + e.Message
-	}
 	sig, _ := json.Marshal(struct {
 		Tests       []testRow
 		Events      []string
 		EventsError string
-	}{rows, events, res.EventsError})
+	}{rows, eventKeys(res.Events), res.EventsError})
 	return sig
+}
+
+func hasTestLogs(res *testsResult) bool {
+	return slices.ContainsFunc(res.Tests, func(t testRow) bool { return len(t.Logs) > 0 })
 }
 
 // newsOfTests is news for a testsResult: its logs hold only what was not printed before.

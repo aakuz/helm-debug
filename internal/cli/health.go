@@ -382,15 +382,20 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 func healthSignature(res *healthResult) []byte {
 	rest := *res
 	rest.Events = nil
-	events := make([]string, len(res.Events))
-	for i, e := range res.Events {
-		events[i] = e.Object + "|" + e.Reason + "|" + e.Message
-	}
 	sig, _ := json.Marshal(struct {
 		State  healthResult
 		Events []string
-	}{rest, events})
+	}{rest, eventKeys(res.Events)})
 	return sig
+}
+
+// eventKeys identifies events by what they say, not by how often they happened.
+func eventKeys(events []healthEvent) []string {
+	keys := make([]string, len(events))
+	for i, e := range events {
+		keys[i] = e.Object + "|" + e.Reason + "|" + e.Message
+	}
+	return keys
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {

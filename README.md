@@ -604,8 +604,8 @@ backend-smoke-test  Pod   succeeded  12s       0
 ```
 
 Add `--tail` (it needs `--logs`) to print only the log lines that were not shown before. When `--timeout`
-(default `5m`) passes first, the command prints `timed out after 5m0s, 1 test(s) not finished` and exits
-with 2. A `not run` test is waited for too, so start `--wait` after `helm test` has begun. If `helm test`
+(default `5m`) passes first, the command prints a line such as `[12:05:00 +5m] timed out after 5m0s, 1 test(s) not finished`
+after a blank line and exits with 2. A `not run` test is waited for too, so start `--wait` after `helm test` has begun. If `helm test`
 never runs, the wait ends at the timeout. With `-o json` or `-o yaml`, `--wait` prints only the final state.
 
 Exit codes: 0 when every test succeeded or none was run (`not run` alone is not a problem), 2 when a test

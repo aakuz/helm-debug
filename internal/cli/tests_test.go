@@ -100,6 +100,13 @@ func waitingCS(name, reason string) string {
 	return fmt.Sprintf("{name: %s, ready: false, restartCount: 0, state: {waiting: {reason: %s}}}", name, reason)
 }
 
+// withLastTerminated adds to the container status cs a previous run that exited with code, as the
+// kubelet reports a restarted container (lastState); restartCount stays as cs has it.
+func withLastTerminated(cs string, code int) string {
+	return strings.TrimSuffix(cs, "}") + fmt.Sprintf(
+		", lastState: {terminated: {exitCode: %d, reason: Error, startedAt: \"2026-10-18T11:59:01Z\", finishedAt: \"2026-10-18T11:59:05Z\"}}}", code)
+}
+
 type testsLogJSON struct {
 	Pod       string   `json:"pod"`
 	Container string   `json:"container"`
@@ -314,6 +321,28 @@ func TestTestsPod(t *testing.T) {
 			wantResult: "failed", wantStatus: "present", wantProblems: true,
 			wantCells: map[string]string{"RESULT": "failed", "EXIT": ""},
 		},
+		{
+			name: "restarted container: exit code of its last run",
+			pod: testPodDoc("web-test", "web-test", "2026-10-18T11:59:50Z", "Running", "2026-10-18T11:59:55Z", nil,
+				withLastTerminated(runningCS("main", "2026-10-18T11:59:56Z"), 137)),
+			wantResult: "running", wantStatus: "running", wantDuration: 5, wantExit: intp(137), wantProblems: true,
+			wantCells: map[string]string{"RESULT": "running", "EXIT": "137"},
+		},
+		{
+			name: "current terminated state wins over the last run",
+			pod: testPodDoc("web-test", "web-test", "2026-10-18T11:58:55Z", "Succeeded", "2026-10-18T11:59:00Z", nil,
+				withLastTerminated(terminatedCS("main", 0, "2026-10-18T11:59:01Z", "2026-10-18T11:59:30Z"), 1)),
+			wantResult: "succeeded", wantStatus: "present", wantDuration: 30, wantExit: intp(0),
+			wantCells: map[string]string{"RESULT": "succeeded", "EXIT": "0"},
+		},
+		{
+			name: "first non-zero over current and last-run codes in container order",
+			pod: testPodDoc("web-test", "web-test", "2026-10-18T11:59:50Z", "Running", "2026-10-18T11:59:55Z", nil,
+				terminatedCS("main", 0, "2026-10-18T11:59:56Z", "2026-10-18T11:59:58Z"),
+				withLastTerminated(waitingCS("sidecar", "CrashLoopBackOff"), 3)),
+			wantResult: "running", wantStatus: "running", wantDuration: 5, wantExit: intp(3), wantProblems: true,
+			wantCells: map[string]string{"EXIT": "3"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -427,6 +456,26 @@ func TestTestsJob(t *testing.T) {
 			},
 			wantResult: "running", wantStatus: "running", wantDuration: 120, wantActive: 1, wantFailed: 1, wantProblems: true,
 			wantCells: map[string]string{"RESULT": "running", "DURATION": "2m", "EXIT": "", "DETAILS": "active 1, failed 1"},
+		},
+		{
+			name:   "running: crash-looping pod reports the exit code of its last run",
+			status: "active: 1",
+			pods: []string{
+				testPodDoc("web-job-bbb", "web-job", "2026-10-18T11:59:00Z", "Running", "2026-10-18T11:59:00Z", nil,
+					withLastTerminated(waitingCS("main", "CrashLoopBackOff"), 3)),
+			},
+			wantResult: "running", wantStatus: "running", wantDuration: 60, wantExit: intp(3), wantActive: 1, wantProblems: true,
+			wantCells: map[string]string{"RESULT": "running", "EXIT": "3", "DETAILS": "active 1, failed 0"},
+		},
+		{
+			name:   "running: waiting pod without a last run has no exit code",
+			status: "active: 1",
+			pods: []string{
+				testPodDoc("web-job-bbb", "web-job", "2026-10-18T11:59:00Z", "Running", "2026-10-18T11:59:00Z", nil,
+					waitingCS("main", "CrashLoopBackOff")),
+			},
+			wantResult: "running", wantStatus: "running", wantDuration: 60, wantActive: 1, wantProblems: true,
+			wantCells: map[string]string{"RESULT": "running", "EXIT": "", "DETAILS": "active 1, failed 0"},
 		},
 		{
 			name:       "complete condition false is running",

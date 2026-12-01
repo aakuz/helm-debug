@@ -166,9 +166,9 @@ func inspectHook(cmd *cobra.Command, c *Clients, rel *rspb.Release, h helm.Hook,
 			}
 			switch cond.Type {
 			case batchv1.JobComplete:
-				row.outcome = "succeeded"
+				row.outcome = testSucceeded
 			case batchv1.JobFailed:
-				row.outcome = "failed"
+				row.outcome = testFailed
 			}
 		}
 		running = row.outcome == ""
@@ -186,9 +186,9 @@ func inspectHook(cmd *cobra.Command, c *Clients, rel *rspb.Release, h helm.Hook,
 		}
 		switch p.Status.Phase {
 		case corev1.PodSucceeded:
-			row.outcome = "succeeded"
+			row.outcome = testSucceeded
 		case corev1.PodFailed:
-			row.outcome = "failed"
+			row.outcome = testFailed
 		}
 		running = row.outcome == ""
 		pods = []corev1.Pod{p}
