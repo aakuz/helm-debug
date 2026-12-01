@@ -34,17 +34,29 @@ func cleanLine(s string) string {
 	return strings.Join(strings.Fields(stripUnsafe(s)), " ")
 }
 
+// splitLog splits untrusted container output into printable lines and drops trailing blank lines.
+func splitLog(text string) []string {
+	lines := strings.Split(stripUnsafe(text), "\n")
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// cutLine shortens a line that is longer than maxLogLine.
+func cutLine(l string) string {
+	if r := []rune(l); len(r) > maxLogLine {
+		return string(r[:maxLogLine]) + "…"
+	}
+	return l
+}
+
 // sanitizeLog splits untrusted container output into printable lines: trailing blank lines are dropped
 // and long lines are cut.
 func sanitizeLog(text string) []string {
-	lines := strings.Split(stripUnsafe(text), "\n")
+	lines := splitLog(text)
 	for i, l := range lines {
-		if r := []rune(l); len(r) > maxLogLine {
-			lines[i] = string(r[:maxLogLine]) + "…"
-		}
-	}
-	for len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+		lines[i] = cutLine(l)
 	}
 	return lines
 }

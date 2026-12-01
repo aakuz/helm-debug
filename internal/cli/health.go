@@ -80,6 +80,7 @@ type podLog struct {
 	id       string
 	restarts int32
 	more     bool
+	full     []string // every sanitised line, kept only for --logs-dir
 }
 
 // logMatch is a log line that matched --fail-on-log.
@@ -187,6 +188,7 @@ type healthOptions struct {
 	tail        bool             // with --wait: print only log lines that were not shown before
 	waitForJobs bool             // --wait-for-jobs: also check Jobs
 	failOnLog   []*regexp.Regexp // --fail-on-log: a log line that matches any of them is a problem
+	logsDir     string           // --logs-dir: save the whole log of every container read here
 
 	timeout, interval time.Duration
 }
@@ -195,6 +197,7 @@ func newHealthCommand(o *Options) *cobra.Command {
 	var revision, logLines, allLogs int
 	var wait, tail, waitForJobs bool
 	var failOnLog []string
+	var logsDir string
 	var timeout, interval time.Duration
 	cmd := &cobra.Command{
 		Use:   "health RELEASE",
@@ -206,7 +209,8 @@ named on the WAITING FOR line. It lists the pods of the workloads that crash or 
 shows the warning events of the last hour for these objects and pods. With --logs N it also shows the last N log lines of
 the pods that crash, fail to start or are not ready; --all-logs M shows the last M lines of every
 container of every pod. The two are independent and can be combined: pods that need attention get N
-lines, every other container M. Nothing is changed.
+lines, every other container M. With --logs-dir DIR the whole log of every container read is also saved to
+DIR/NAMESPACE/POD/CONTAINER.log (.previous.log for the previous run), rewritten at every poll. Nothing else is changed.
 With --fail-on-log REGEXP (repeatable, Go RE2; needs --logs or --all-logs) a log line that matches is listed
 under "Log matches" and makes the release a problem, even when every workload is healthy; with --wait the
 first match stops the wait at once with exit code 2.
@@ -222,6 +226,7 @@ release itself is pending, uninstalling or failed.`,
   helm-debug health backend -w --logs 20
   helm-debug health backend -w --logs 50 --all-logs 5 --tail
   helm-debug health backend -w --all-logs 20 --fail-on-log 'FATAL|panic:'
+  helm-debug health backend -w --all-logs 20 --logs-dir logs/
   helm-debug health backend -o json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -253,6 +258,14 @@ release itself is pending, uninstalling or failed.`,
 			if len(failOnLog) > 0 && logLines == 0 && allLogs == 0 {
 				return fmt.Errorf("--fail-on-log requires --logs or --all-logs")
 			}
+			if cmd.Flags().Changed("logs-dir") {
+				if logLines == 0 && allLogs == 0 {
+					return fmt.Errorf("--logs-dir requires --logs or --all-logs")
+				}
+				if logsDir == "" {
+					return fmt.Errorf("--logs-dir must not be empty")
+				}
+			}
 			var patterns []*regexp.Regexp
 			for _, p := range failOnLog {
 				re, err := regexp.Compile(p)
@@ -265,7 +278,7 @@ release itself is pending, uninstalling or failed.`,
 			if err != nil {
 				return err
 			}
-			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, timeout: timeout, interval: interval}
+			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, logsDir: logsDir, timeout: timeout, interval: interval}
 			if wait {
 				return waitHealth(cmd, o, c, args[0], opts)
 			}
@@ -290,6 +303,7 @@ release itself is pending, uninstalling or failed.`,
 	cmd.Flags().IntVar(&allLogs, "all-logs", 0, "Show the last N log lines of every started container of every pod; --logs sets N for the pods that need attention (0 = off)")
 	cmd.Flags().BoolVar(&waitForJobs, "wait-for-jobs", false, "Also check that Jobs complete, as helm --wait-for-jobs does")
 	cmd.Flags().BoolVar(&tail, "tail", false, "With --wait and --logs/--all-logs: print only log lines not shown before")
+	cmd.Flags().StringVar(&logsDir, "logs-dir", "", "With --logs/--all-logs: also save the whole log of every container read to DIR/NAMESPACE/POD/CONTAINER.log")
 	cmd.Flags().StringArrayVar(&failOnLog, "fail-on-log", nil, "With --logs/--all-logs: treat a log line matching this regexp (Go RE2) as a problem; repeatable")
 	return cmd
 }
@@ -499,7 +513,7 @@ func runHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts hea
 			targets = append(targets, logTargetsOf(p, ph, w.Status == unhealthy, opts)...)
 		}
 		if c.Logs != nil {
-			w.Logs = readLogs(cmd, c, w.Namespace, targets)
+			w.Logs = readLogsWhole(cmd, c, w.Namespace, targets, opts.logsDir != "")
 		}
 	})
 
@@ -510,6 +524,11 @@ func runHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts hea
 	}
 	res.LogMatches = matchLogs(res.Workloads, opts.failOnLog)
 	res.Events, res.EventsError = warningEvents(cmd, c, res.Workloads, pods, o.Now())
+	if opts.logsDir != "" {
+		if err := saveLogs(opts.logsDir, res.Workloads); err != nil {
+			return nil, err
+		}
+	}
 	return res, nil
 }
 

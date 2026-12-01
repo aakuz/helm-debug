@@ -38,6 +38,9 @@ The tool is strictly read-only. When it finds a problem it prints the `kubectl`/
 that fixes it, but never runs it. Output is a table by default, or `-o json|yaml` for scripts
 and CI; table output is highlighted in a terminal (see [Output and colors](#output-and-colors)).
 
+The only files it writes are local output that you ask for: `snapshot`, `values --output-file`,
+`manifests --output-dir` and `health --logs-dir`. It never writes to the cluster.
+
 ## Quick start
 
 ```bash
@@ -1064,6 +1067,32 @@ backend-bbb  main       panic: no database
 
 With `-o json` or `-o yaml` the matches are a `logMatches` array of `pod`, `container` and `line`, omitted
 when empty. The check is read-only and needs the same `get` on `pods/log` as `--logs`.
+
+`--logs-dir DIR` (needs `--logs` or `--all-logs`; works with or without `--wait`) also saves the logs that
+those flags select. Each container goes to `DIR/NAMESPACE/POD/CONTAINER.log`, and the previous run of a
+restarted container goes to `CONTAINER.previous.log`. DIR and the sub-directories are created when missing.
+The printed output and the JSON and YAML do not change: they still show the last N lines. The file holds the
+whole log, cleaned like the printed lines but not cut at 500 characters. Every poll rewrites the files, so
+after the wait each file holds the latest full log. A file stays after its pod is gone, and a container whose
+log could not be read gets no file. A write error ends the command with exit code 1.
+
+Names that are empty, `.`, `..` or contain `/` or `\` are refused, and so is an existing symlink on the path,
+so nothing is written outside DIR. Directories are created with mode 0700 and files with mode 0600. Reading whole logs costs more API traffic
+and memory than `--logs N`, so it suits CI, where the directory can be kept as a job artifact:
+
+```bash
+helm-debug health backend -n prod -w --all-logs 20 --logs-dir logs/
+```
+
+```text
+logs/
+└── prod/
+    ├── backend-aaa/
+    │   ├── main.log
+    │   └── main.previous.log
+    └── backend-bbb/
+        └── main.log
+```
 
 ### images
 

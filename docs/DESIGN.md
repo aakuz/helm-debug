@@ -250,6 +250,25 @@ With `--wait`, the first poll that sees a match ends the wait, rather than waiti
 does not go away, so waiting for the release to heal cannot change the answer. Log read errors have no lines
 and are not matched.
 
+`--logs-dir DIR` saves the logs that `--logs` and `--all-logs` select. Each one is read in full, with no tail
+limit. The `--logs N` window cannot serve here: lines written between two polls would fall outside it and be
+lost, and the printed lines are cut at 500 characters, which a saved log must not be. The printed lines are
+still the last N lines of the same text, so the output does not change. The saved text is cleaned like the
+printed lines (escape sequences and control characters removed) but not cut.
+
+Each poll rewrites the file with the whole current log instead of appending the new lines. A rewrite survives
+a restart of helm-debug and polls that were missed, because the file always holds the latest full log. Appending
+would need a record of what was already written, which is more state for no gain. The write goes to a temporary
+file in the same directory and is then renamed over the old one, so a reader never sees half a log.
+
+Namespace, pod and container names come from the cluster, so each one is checked before it is used as a path
+element: an empty name, `.`, `..` or one containing `/` or `\` is refused. Each directory on the path and the
+log file are checked with `Lstat`, and an existing symlink is refused with a clear error. Every operation below
+DIR goes through an `os.Root` opened on DIR, so even a directory swapped for a symlink after the check cannot make
+a write leave DIR, and on Windows reserved device names such as `NUL` are refused. DIR itself may be a symlink,
+since the user chose it. Errors name paths relative to DIR. Logs can hold secrets, so directories are created
+with mode 0700 and files with mode 0600, as `snapshot` does.
+
 ## Images
 
 `images` is a separate command rather than a `health` section. `health` follows `helm --wait` semantics and
