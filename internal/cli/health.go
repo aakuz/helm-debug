@@ -113,13 +113,15 @@ type healthEvent struct {
 }
 
 type healthResult struct {
-	Release     string           `json:"release"`
-	Namespace   string           `json:"namespace"`
-	Revision    int              `json:"revision"`
-	Status      string           `json:"status"`
-	Workloads   []workloadHealth `json:"workloads"`
-	Events      []healthEvent    `json:"events,omitempty"`
-	EventsError string           `json:"eventsError,omitempty"`
+	Release   string           `json:"release"`
+	Namespace string           `json:"namespace"`
+	Revision  int              `json:"revision"`
+	Status    string           `json:"status"`
+	Workloads []workloadHealth `json:"workloads"`
+	Events    []healthEvent    `json:"events,omitempty"`
+	// NormalEvents are the Normal events of the last hour about the same objects; only with --events all.
+	NormalEvents []healthEvent `json:"normalEvents,omitempty"`
+	EventsError  string        `json:"eventsError,omitempty"`
 
 	// LogMatches are the log lines that matched --fail-on-log; any of them makes the release a problem.
 	LogMatches []logMatch `json:"logMatches,omitempty"`
@@ -189,6 +191,7 @@ type healthOptions struct {
 	waitForJobs bool             // --wait-for-jobs: also check Jobs
 	failOnLog   []*regexp.Regexp // --fail-on-log: a log line that matches any of them is a problem
 	logsDir     string           // --logs-dir: save the whole log of every container read here
+	allEvents   bool             // --events all: also collect the Normal events
 
 	timeout, interval time.Duration
 }
@@ -197,7 +200,7 @@ func newHealthCommand(o *Options) *cobra.Command {
 	var revision, logLines, allLogs int
 	var wait, tail, waitForJobs bool
 	var failOnLog []string
-	var logsDir string
+	var logsDir, events string
 	var timeout, interval time.Duration
 	cmd := &cobra.Command{
 		Use:   "health RELEASE",
@@ -206,7 +209,8 @@ func newHealthCommand(o *Options) *cobra.Command {
 Deployments, StatefulSets, DaemonSets, Pods, PersistentVolumeClaims and Services of type LoadBalancer,
 and with --wait-for-jobs also Jobs. The rules are those of helm --wait. The objects that are not healthy are
 named on the WAITING FOR line. It lists the pods of the workloads that crash or cannot pull an image, and
-shows the warning events of the last hour for these objects and pods. With --logs N it also shows the last N log lines of
+shows the warning events of the last hour for these objects and pods; --events all adds the Normal ones,
+and with --wait --tail it prints each new event as it happens. With --logs N it also shows the last N log lines of
 the pods that crash, fail to start or are not ready; --all-logs M shows the last M lines of every
 container of every pod. The two are independent and can be combined: pods that need attention get N
 lines, every other container M. With --logs-dir DIR the whole log of every container read is also saved to
@@ -225,6 +229,7 @@ release itself is pending, uninstalling or failed.`,
 		Example: `  helm-debug health backend -n prod
   helm-debug health backend -w --logs 20
   helm-debug health backend -w --logs 50 --all-logs 5 --tail
+  helm-debug health backend -w --logs 20 --tail --events all
   helm-debug health backend -w --all-logs 20 --fail-on-log 'FATAL|panic:'
   helm-debug health backend -w --all-logs 20 --logs-dir logs/
   helm-debug health backend -o json`,
@@ -243,6 +248,9 @@ release itself is pending, uninstalling or failed.`,
 			}
 			if tail && logLines == 0 && allLogs == 0 {
 				return fmt.Errorf("--tail requires --logs or --all-logs")
+			}
+			if events != "warning" && events != "all" {
+				return fmt.Errorf("--events must be warning or all")
 			}
 			for _, f := range []string{"timeout", "interval"} {
 				if !wait && cmd.Flags().Changed(f) {
@@ -278,7 +286,7 @@ release itself is pending, uninstalling or failed.`,
 			if err != nil {
 				return err
 			}
-			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, logsDir: logsDir, timeout: timeout, interval: interval}
+			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, logsDir: logsDir, allEvents: events == "all", timeout: timeout, interval: interval}
 			if wait {
 				return waitHealth(cmd, o, c, args[0], opts)
 			}
@@ -305,6 +313,7 @@ release itself is pending, uninstalling or failed.`,
 	cmd.Flags().BoolVar(&tail, "tail", false, "With --wait and --logs/--all-logs: print only log lines not shown before")
 	cmd.Flags().StringVar(&logsDir, "logs-dir", "", "With --logs/--all-logs: also save the whole log of every container read to DIR/NAMESPACE/POD/CONTAINER.log")
 	cmd.Flags().StringArrayVar(&failOnLog, "fail-on-log", nil, "With --logs/--all-logs: treat a log line matching this regexp (Go RE2) as a problem; repeatable")
+	cmd.Flags().StringVar(&events, "events", "warning", "Events to show: warning or all (adds the Normal events; with --wait --tail prints each new one)")
 	return cmd
 }
 
@@ -321,6 +330,10 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 		seen = newLogMemory()
 	}
 	var last []byte
+	var printed eventMemory
+	if opts.tail && opts.allEvents {
+		printed = eventMemory{}
+	}
 	for {
 		res, err := runHealth(cmd, o, c, name, opts)
 		if err != nil {
@@ -334,7 +347,15 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 				sig, fresh = healthSignature(withoutLogs(res)), seen.news(res)
 			}
 			changed := !bytes.Equal(sig, last)
-			if changed || seen != nil && hasLogs(fresh) {
+			var newEvents []timedEvent
+			if printed != nil {
+				newEvents = printed.news(res)
+				// The Events block below shows them, so the state table does not repeat the Normal ones.
+				f := *fresh
+				f.NormalEvents = nil
+				fresh = &f
+			}
+			if changed || seen != nil && hasLogs(fresh) || len(newEvents) > 0 {
 				if last != nil {
 					fmt.Fprintln(o.Out)
 				}
@@ -351,6 +372,7 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 					}
 					printLogs(o, o.Out, fresh)
 				}
+				printNewEvents(o.Out, newEvents, now)
 				last = sig
 			}
 		}
@@ -382,6 +404,7 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 func healthSignature(res *healthResult) []byte {
 	rest := *res
 	rest.Events = nil
+	rest.NormalEvents = nil // a new Normal event is not a change of state
 	sig, _ := json.Marshal(struct {
 		State  healthResult
 		Events []string
@@ -396,6 +419,53 @@ func eventKeys(events []healthEvent) []string {
 		keys[i] = e.Object + "|" + e.Reason + "|" + e.Message
 	}
 	return keys
+}
+
+// timedEvent is an event of either type, for the chronological Events block of --tail.
+type timedEvent struct {
+	healthEvent
+	typ string
+}
+
+// eventMemory holds the events --tail has printed. An event that happens again gets a new time, so the
+// time is part of the key; a bare count change is not new.
+type eventMemory map[string]bool
+
+// news returns the events of res not printed before, oldest first, and remembers them.
+func (m eventMemory) news(res *healthResult) []timedEvent {
+	var out []timedEvent
+	for _, g := range []struct {
+		typ    string
+		events []healthEvent
+	}{{corev1.EventTypeWarning, res.Events}, {corev1.EventTypeNormal, res.NormalEvents}} {
+		for _, e := range g.events {
+			k := fmt.Sprintf("%s|%s|%s|%d", e.Object, e.Reason, e.Message, e.LastSeen.Unix())
+			if !m[k] {
+				m[k] = true
+				out = append(out, timedEvent{e, g.typ})
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].LastSeen.Equal(out[j].LastSeen) {
+			return out[i].LastSeen.Before(out[j].LastSeen)
+		}
+		return out[i].Object < out[j].Object
+	})
+	return out
+}
+
+func printNewEvents(w io.Writer, events []timedEvent, now time.Time) {
+	if len(events) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nEvents:")
+	t := newTable(w)
+	t.add("TIME", "TYPE", "OBJECT", "REASON", "MESSAGE")
+	for _, e := range events {
+		t.add(e.LastSeen.In(now.Location()).Format("15:04:05"), e.typ, e.Object, e.Reason, e.Message)
+	}
+	t.flush()
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -528,7 +598,7 @@ func runHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts hea
 		}
 	}
 	res.LogMatches = matchLogs(res.Workloads, opts.failOnLog)
-	res.Events, res.EventsError = warningEvents(cmd, c, res.Workloads, pods, o.Now())
+	res.Events, res.NormalEvents, res.EventsError = releaseEvents(cmd, c, res.Workloads, pods, o.Now(), opts.allEvents)
 	if opts.logsDir != "" {
 		if err := saveLogs(opts.logsDir, res.Workloads); err != nil {
 			return nil, err
@@ -720,6 +790,13 @@ func podProblem(p corev1.Pod) *podHealth {
 
 // warningEvents returns recent Warning events about the workloads, their ReplicaSets and their pods.
 func warningEvents(cmd *cobra.Command, c *Clients, workloads []workloadHealth, pods [][]corev1.Pod, now time.Time) ([]healthEvent, string) {
+	warnings, _, errText := releaseEvents(cmd, c, workloads, pods, now, false)
+	return warnings, errText
+}
+
+// releaseEvents returns the recent events about the workloads. With all it lists the events of a
+// namespace once, without a type filter, and splits them by type; otherwise it asks only for Warning.
+func releaseEvents(cmd *cobra.Command, c *Clients, workloads []workloadHealth, pods [][]corev1.Pod, now time.Time, all bool) (warnings, normals []healthEvent, errText string) {
 	type key struct{ namespace, kind, name string }
 	related := map[key]bool{}
 	namespaces := map[string]bool{}
@@ -734,15 +811,18 @@ func warningEvents(cmd *cobra.Command, c *Clients, workloads []workloadHealth, p
 		hash, ok := strings.CutPrefix(name, w.Name+"-")
 		return w.Kind == "Deployment" && ok && hash != "" && !strings.Contains(hash, "-")
 	}
-	var events []healthEvent
 	for ns := range namespaces {
-		items, err := c.Cluster.ListWarningEvents(cmd.Context(), ns)
+		list := c.Cluster.ListWarningEvents
+		if all {
+			list = c.Cluster.ListEvents
+		}
+		items, err := list(cmd.Context(), ns)
 		if err != nil {
-			return nil, err.Error()
+			return nil, nil, err.Error()
 		}
 		for _, it := range items {
 			var ev corev1.Event
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(it.Object, &ev); err != nil || ev.Type != corev1.EventTypeWarning {
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(it.Object, &ev); err != nil || ev.Type != corev1.EventTypeWarning && (!all || ev.Type != corev1.EventTypeNormal) {
 				continue
 			}
 			inv := ev.InvolvedObject
@@ -756,16 +836,24 @@ func warningEvents(cmd *cobra.Command, c *Clients, workloads []workloadHealth, p
 			if !match || now.Sub(last) > eventWindow {
 				continue
 			}
-			events = append(events, healthEvent{Object: cleanLine(inv.Kind + "/" + inv.Name), Reason: cleanLine(ev.Reason), Message: cleanLine(ev.Message), Count: ev.Count, LastSeen: last.UTC()})
+			e := healthEvent{Object: cleanLine(inv.Kind + "/" + inv.Name), Reason: cleanLine(ev.Reason), Message: cleanLine(ev.Message), Count: ev.Count, LastSeen: last.UTC()}
+			if ev.Type == corev1.EventTypeNormal {
+				e.Message = cutLine(e.Message)
+				normals = append(normals, e)
+			} else {
+				warnings = append(warnings, e)
+			}
 		}
 	}
-	sort.SliceStable(events, func(i, j int) bool {
-		if !events[i].LastSeen.Equal(events[j].LastSeen) {
-			return events[i].LastSeen.After(events[j].LastSeen)
-		}
-		return events[i].Object < events[j].Object
-	})
-	return events, ""
+	for _, events := range [][]healthEvent{warnings, normals} {
+		sort.SliceStable(events, func(i, j int) bool {
+			if !events[i].LastSeen.Equal(events[j].LastSeen) {
+				return events[i].LastSeen.After(events[j].LastSeen)
+			}
+			return events[i].Object < events[j].Object
+		})
+	}
+	return warnings, normals, ""
 }
 
 func eventTime(ev corev1.Event) time.Time {
@@ -836,6 +924,15 @@ func printHealthState(o *Options, w io.Writer, res *healthResult) {
 	}
 
 	printWarningEvents(o, w, res.Events, res.EventsError)
+	if len(res.NormalEvents) > 0 {
+		fmt.Fprintln(w, "\nNormal events (last hour):")
+		nt := newTable(w)
+		nt.add("LAST SEEN", "OBJECT", "REASON", "COUNT", "MESSAGE")
+		for _, e := range res.NormalEvents {
+			nt.add(formatAge(o.Now().Sub(e.LastSeen)), e.Object, e.Reason, fmt.Sprint(e.Count), e.Message)
+		}
+		nt.flush()
+	}
 }
 
 // printWarningEvents prints the warning events table, or the warning that they could not be listed.

@@ -1023,11 +1023,11 @@ Exit code is 0 when the release status is not a problem status, every workload i
 is listed. It is 2 when the release status is `pending-install`, `pending-upgrade`, `pending-rollback`,
 `uninstalling` or `failed` (its workloads may not reflect the latest revision yet, so the table prints
 a `warning: release is <status>` line), when a checked object is not healthy, or a workload could not be
-read (status `error`), or when a pod with problems is listed or a log line matches `--fail-on-log`. Warning events alone do not cause 2. Errors
+read (status `error`), or when a pod with problems is listed or a log line matches `--fail-on-log`. Warning and Normal events alone do not cause 2. Errors
 that stop the command (for example, no such release or no access to the release records) exit 1.
 
 Within one snapshot the output comes in this order: the release line, the objects table, the WAITING FOR line, the pods with
-problems, the log matches of `--fail-on-log`, the warning events and, last, the logs, which are the longest part.
+problems, the log matches of `--fail-on-log`, the warning events, the Normal events (with `--events all`) and, last, the logs, which are the longest part.
 
 `--logs N` (default `0`, off) adds the last N log lines of the containers that explain a problem, and
 `--all-logs M` (default `0`, off) adds the last M lines of every started container of every pod, init
@@ -1190,6 +1190,21 @@ logs/
     │   └── main.previous.log
     └── backend-bbb/
         └── main.log
+```
+
+`--events warning|all` chooses the events that are shown. The default, `warning`, shows only the Warning events. `all` also shows the Normal events of the last hour about the same objects: the workloads, their ReplicaSets and their pods. Normal events show progress, such as a long image pull or a pod that waits for a node. Any other value is an error (`--events must be warning or all`).
+
+In a snapshot the Normal events come after the warning events, in a `Normal events (last hour):` table with the columns LAST SEEN, OBJECT, REASON, COUNT and MESSAGE, newest first. In `-o json` and `-o yaml` they are a `normalEvents` array (object, reason, message, count and lastSeen), omitted when empty. The warnings stay in `events`. Normal events are cleaned like warnings, and a message longer than 500 characters is cut.
+
+Normal events never change the exit code. `--wait` does not count them as a change either, so they never reprint the table. With `--wait --tail --events all`, each poll prints the events that are new since the previous poll, Warning and Normal, oldest first, in an `Events:` block after the state and the logs. TIME is the last-seen time of the event. An event that happens again, with a later last-seen time, is printed again. A bare count change is not. A poll with only new events prints the state line and the block. In this mode the state table does not repeat the Normal events:
+
+```console
+$ helm-debug health backend -n prod -w --logs 20 --tail --events all
+...
+Events:
+TIME      TYPE     OBJECT               REASON     MESSAGE
+12:00:01  Normal   Pod/backend-7c9d-x2  Scheduled  Successfully assigned prod/backend-7c9d-x2 to node-1
+12:00:02  Normal   Pod/backend-7c9d-x2  Pulling    Pulling image "backend:2.1"
 ```
 
 ### images
