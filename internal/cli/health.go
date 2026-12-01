@@ -140,16 +140,47 @@ func releaseProblem(status string) bool {
 	return false
 }
 
+// problems is true when there is anything to report. The exit code and the annotations come from the same list.
 func (r *healthResult) problems() bool {
-	if releaseProblem(r.Status) || len(r.LogMatches) > 0 {
-		return true
+	return len(r.problemMessages(0)) > 0
+}
+
+// problemMessages lists what is wrong with the release, one text per problem, for --annotations.
+// timedOut is the --wait timeout that passed with the release still unhealthy, or 0.
+func (r *healthResult) problemMessages(timedOut time.Duration) []string {
+	// Workloads first, then pods, as the tables of the normal output are ordered.
+	var msgs []string
+	if releaseProblem(r.Status) {
+		msgs = append(msgs, fmt.Sprintf("release %s/%s is %s", r.Namespace, r.Release, r.Status))
 	}
 	for _, w := range r.Workloads {
-		if w.Status != healthy || len(w.Pods) > 0 {
-			return true
+		if w.Status != healthy {
+			m := fmt.Sprintf("%s %s/%s is %s", w.Kind, w.Namespace, w.Name, w.Status)
+			if w.Message != "" {
+				m += ": " + w.Message
+			}
+			msgs = append(msgs, m)
 		}
 	}
-	return false
+	for _, w := range r.Workloads {
+		for _, p := range w.Pods {
+			m := fmt.Sprintf("pod %s/%s: %s (", w.Namespace, p.Name, p.Reason)
+			if p.Container != "" {
+				m += "container " + p.Container + ", "
+			}
+			msgs = append(msgs, m+fmt.Sprintf("%d restarts)", p.Restarts))
+		}
+	}
+	if timedOut > 0 {
+		msgs = append(msgs, fmt.Sprintf("timed out after %s waiting for release %s/%s", timedOut, r.Namespace, r.Release))
+	}
+	for _, m := range r.LogMatches {
+		msgs = append(msgs, fmt.Sprintf("log line matched --fail-on-log in pod %s/%s container %s: %s", r.Namespace, m.Pod, m.Container, m.Line))
+	}
+	for i, m := range msgs {
+		msgs[i] = cleanLine(m)
+	}
+	return msgs
 }
 
 // The kinds and readiness rules below mirror the ReadyChecker of helm --wait:
@@ -192,6 +223,7 @@ type healthOptions struct {
 	failOnLog   []*regexp.Regexp // --fail-on-log: a log line that matches any of them is a problem
 	logsDir     string           // --logs-dir: save the whole log of every container read here
 	allEvents   bool             // --events all: also collect the Normal events
+	annotations string           // --annotations: azure, github or gitlab, or "" for none
 
 	timeout, interval time.Duration
 }
@@ -200,7 +232,7 @@ func newHealthCommand(o *Options) *cobra.Command {
 	var revision, logLines, allLogs int
 	var wait, tail, waitForJobs bool
 	var failOnLog []string
-	var logsDir, events string
+	var logsDir, events, annotations string
 	var timeout, interval time.Duration
 	cmd := &cobra.Command{
 		Use:   "health RELEASE",
@@ -215,6 +247,8 @@ the pods that crash, fail to start or are not ready; --all-logs M shows the last
 container of every pod. The two are independent and can be combined: pods that need attention get N
 lines, every other container M. With --logs-dir DIR the whole log of every container read is also saved to
 DIR/NAMESPACE/POD/CONTAINER.log (.previous.log for the previous run), rewritten at every poll. Nothing else is changed.
+With --annotations azure, github or gitlab (table output only) the problems are also printed after the
+normal output as error annotations in the log syntax of that CI, so that the pipeline shows them.
 With --fail-on-log REGEXP (repeatable, Go RE2; needs --logs or --all-logs) a log line that matches is listed
 under "Log matches" and makes the release a problem, even when every workload is healthy; with --wait the
 first match stops the wait at once with exit code 2.
@@ -232,6 +266,7 @@ release itself is pending, uninstalling or failed.`,
   helm-debug health backend -w --tail --events all
   helm-debug health backend -w --all-logs 20 --fail-on-log 'FATAL|panic:'
   helm-debug health backend -w --all-logs 20 --logs-dir logs/
+  helm-debug health backend -w --timeout 10m --annotations github
   helm-debug health backend -o json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -274,6 +309,14 @@ release itself is pending, uninstalling or failed.`,
 					return fmt.Errorf("--logs-dir must not be empty")
 				}
 			}
+			if cmd.Flags().Changed("annotations") {
+				if annotationWriters[annotations] == nil {
+					return fmt.Errorf("--annotations must be azure, github or gitlab")
+				}
+				if !o.tableOutput() {
+					return fmt.Errorf("--annotations requires table output")
+				}
+			}
 			var patterns []*regexp.Regexp
 			for _, p := range failOnLog {
 				re, err := regexp.Compile(p)
@@ -286,7 +329,7 @@ release itself is pending, uninstalling or failed.`,
 			if err != nil {
 				return err
 			}
-			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, logsDir: logsDir, allEvents: events == "all", timeout: timeout, interval: interval}
+			opts := healthOptions{revision: revision, logLines: logLines, allLogs: allLogs, tail: tail, waitForJobs: waitForJobs, failOnLog: patterns, logsDir: logsDir, allEvents: events == "all", annotations: annotations, timeout: timeout, interval: interval}
 			if wait {
 				return waitHealth(cmd, o, c, args[0], opts)
 			}
@@ -298,6 +341,7 @@ release itself is pending, uninstalling or failed.`,
 				return err
 			}
 			if res.problems() {
+				writeAnnotations(o.Out, annotations, res.problemMessages(0), o.Now())
 				return ErrProblems
 			}
 			return nil
@@ -313,6 +357,7 @@ release itself is pending, uninstalling or failed.`,
 	cmd.Flags().BoolVar(&tail, "tail", false, "With --wait and --logs/--all-logs: print only log lines not shown before")
 	cmd.Flags().StringVar(&logsDir, "logs-dir", "", "With --logs/--all-logs: also save the whole log of every container read to DIR/NAMESPACE/POD/CONTAINER.log")
 	cmd.Flags().StringArrayVar(&failOnLog, "fail-on-log", nil, "With --logs/--all-logs: treat a log line matching this regexp (Go RE2) as a problem; repeatable")
+	cmd.Flags().StringVar(&annotations, "annotations", "", "With table output: also print the problems as error annotations of a CI: azure, github or gitlab")
 	cmd.Flags().StringVar(&events, "events", "warning", "Events to show: warning or all (adds the Normal events; with --wait --tail prints each new one)")
 	return cmd
 }
@@ -325,7 +370,7 @@ release itself is pending, uninstalling or failed.`,
 func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts healthOptions) error {
 	start := o.Now()
 	deadline := start.Add(opts.timeout)
-	table := o.Output == "" || o.Output == "table"
+	table := o.tableOutput()
 	var seen *logMemory
 	if opts.tail {
 		seen = newLogMemory()
@@ -391,6 +436,13 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 			}
 			if ok {
 				return nil
+			}
+			if table {
+				var timedOut time.Duration
+				if len(res.LogMatches) == 0 {
+					timedOut = opts.timeout
+				}
+				writeAnnotations(o.Out, opts.annotations, res.problemMessages(timedOut), o.Now())
 			}
 			return ErrProblems
 		}
