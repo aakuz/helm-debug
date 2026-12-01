@@ -203,6 +203,23 @@ are only visible through the replica counts and events. Warning events of the la
 window) are matched by involved object: the checked object, its pods, and ReplicaSets named
 `<deployment>-<hash>`. Events never change the exit code; a lookup error for a workload does.
 
+`--events all` also collects the Normal events about the same objects, in the same one-hour window. They show
+progress. A slow rollout that is not failing, such as a long image pull or a pod that waits for scheduling, has no
+warnings and looks frozen. Its Normal events show that it is moving.
+
+The events are listed with one request per namespace and no type filter. The default asks the server for
+`type=Warning` only. One list without a selector serves both types, so the second type costs no extra request.
+Only `list` is needed on events.
+
+Normal events do not change the exit code, and they are not part of the `--wait` signature. They are progress,
+not problems. A signature that included them would reprint the table on every poll.
+
+With `--wait --tail --events all`, each poll prints the events that are new since the last poll, in an `Events:`
+block. The key of an event is its object, reason, message and last-seen time. An event that happens again gets a
+new time, so it is printed again. A bare count change does not create a new key, so it is not printed.
+`--tail` works with `--events all` alone, without `--logs`. In this mode events are shown only in the `Events:`
+block, never in the state table, and the first poll's block holds every event of the last hour.
+
 `--wait` runs the same snapshot as a single call on every poll and compares it with the previous one
 (`healthSignature`), printing only when it differs. The state is compared as JSON without the events; the
 events are compared by object, reason and message only, so a repeat of a known warning (higher count or
