@@ -172,32 +172,44 @@ func (m *logMemory) news(res *healthResult) *healthResult {
 	out.Workloads = make([]workloadHealth, len(res.Workloads))
 	present := map[logKey]bool{}
 	for i, w := range res.Workloads {
-		var fresh []podLog
-		for _, l := range w.Logs {
-			key := logKey{w.Namespace, l.Pod, l.Container, l.Previous, l.id, l.restarts}
-			present[key] = true
-			if l.Error != "" {
-				if m.errs[key] != l.Error {
-					m.errs[key] = l.Error
-					fresh = append(fresh, l)
-				}
-				continue
-			}
-			delete(m.errs, key)
-			prev, seen := m.lines[key]
-			m.lines[key] = l.Lines
-			if !seen {
-				fresh = append(fresh, l)
-				continue
-			}
-			if l.Lines = newLines(prev, l.Lines); len(l.Lines) > 0 {
-				l.more = true
-				fresh = append(fresh, l)
-			}
-		}
-		w.Logs = fresh
+		w.Logs = m.newsOf(w.Namespace, w.Logs, present)
 		out.Workloads[i] = w
 	}
+	m.forgetAbsent(present)
+	return &out
+}
+
+// newsOf is news for the logs of one object in a namespace. It adds the streams it sees to present,
+// which the caller passes to forgetAbsent once every object is done.
+func (m *logMemory) newsOf(namespace string, logs []podLog, present map[logKey]bool) []podLog {
+	var fresh []podLog
+	for _, l := range logs {
+		key := logKey{namespace, l.Pod, l.Container, l.Previous, l.id, l.restarts}
+		present[key] = true
+		if l.Error != "" {
+			if m.errs[key] != l.Error {
+				m.errs[key] = l.Error
+				fresh = append(fresh, l)
+			}
+			continue
+		}
+		delete(m.errs, key)
+		prev, seen := m.lines[key]
+		m.lines[key] = l.Lines
+		if !seen {
+			fresh = append(fresh, l)
+			continue
+		}
+		if l.Lines = newLines(prev, l.Lines); len(l.Lines) > 0 {
+			l.more = true
+			fresh = append(fresh, l)
+		}
+	}
+	return fresh
+}
+
+// forgetAbsent drops the streams that were not seen in this poll.
+func (m *logMemory) forgetAbsent(present map[logKey]bool) {
 	for key := range m.lines {
 		if !present[key] {
 			delete(m.lines, key)
@@ -208,7 +220,6 @@ func (m *logMemory) news(res *healthResult) *healthResult {
 			delete(m.errs, key)
 		}
 	}
-	return &out
 }
 
 // newLines returns the lines of cur that follow the longest tail of prev that cur starts with: the

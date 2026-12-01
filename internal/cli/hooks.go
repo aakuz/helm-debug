@@ -33,6 +33,10 @@ type hookRow struct {
 	Orphan         bool      `json:"orphan"`
 	Error          string    `json:"error,omitempty"`
 	Logs           []podLog  `json:"logs,omitempty"`
+
+	// outcome is how a live hook Job or Pod ended (succeeded, failed; empty while it runs). The tests
+	// command reads it; it is not part of the output.
+	outcome string
 }
 
 // statusRunning marks a hook Job or Pod that has not finished: the one Helm is still waiting on.
@@ -156,9 +160,18 @@ func inspectHook(cmd *cobra.Command, c *Clients, rel *rspb.Release, h helm.Hook,
 			return row, nil
 		}
 		row.Active, row.Failed = int(j.Status.Active), int(j.Status.Failed)
-		running = !slices.ContainsFunc(j.Status.Conditions, func(cond batchv1.JobCondition) bool {
-			return (cond.Type == batchv1.JobComplete || cond.Type == batchv1.JobFailed) && cond.Status == corev1.ConditionTrue
-		})
+		for _, cond := range j.Status.Conditions {
+			if cond.Status != corev1.ConditionTrue {
+				continue
+			}
+			switch cond.Type {
+			case batchv1.JobComplete:
+				row.outcome = testSucceeded
+			case batchv1.JobFailed:
+				row.outcome = testFailed
+			}
+		}
+		running = row.outcome == ""
 		if j.Spec.Selector != nil {
 			var err error
 			if pods, err = selectorPods(cmd, c, row.Namespace, j.Spec.Selector); err != nil {
@@ -171,7 +184,13 @@ func inspectHook(cmd *cobra.Command, c *Clients, rel *rspb.Release, h helm.Hook,
 			row.Status, row.Error = kube.StatusError, err.Error()
 			return row, nil
 		}
-		running = p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
+		switch p.Status.Phase {
+		case corev1.PodSucceeded:
+			row.outcome = testSucceeded
+		case corev1.PodFailed:
+			row.outcome = testFailed
+		}
+		running = row.outcome == ""
 		pods = []corev1.Pod{p}
 	}
 	if running {

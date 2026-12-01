@@ -22,6 +22,7 @@ without running Helm operations and without changing anything in the cluster.
 - **`can-i`** – whether the current user (or the one given by `--as`) has every verb Helm needs to install, upgrade or uninstall a release revision, per resource and namespace, and which verbs are denied.
 - **`lost-found`** – objects that claim a Helm release which no longer exists in the cluster.
 - **`hooks`** – hooks of a release revision (event, weight, delete policy, last run), leftover hook Jobs and Pods, running hooks, warning events and logs of hook pods.
+- **`tests`** – result of the `helm test` hooks of a release revision (Pods and Jobs): succeeded, failed, running or not run, duration, exit code, warning events and logs; `--wait` follows a test run started elsewhere.
 - **`list`** – releases with their latest revision, status and chart, like `helm list`.
 - **`audit`** – revision counts and record sizes per release, and releases whose objects are all gone from the cluster.
 - **`values`** – user-supplied or computed values of a release revision, as a values file.
@@ -549,6 +550,103 @@ started container of the hook pods (previous run for a restarted container), wit
 by `hook-succeeded` after success or `hook-failed` after failure, the hook has not run, or not explained
 (`before-hook-creation` only deletes it when the hook runs again). Running or failed hooks, events and
 absent objects do not change the exit code; it is 2 only for orphans or lookup errors.
+
+### tests
+
+```console
+$ helm-debug tests backend -n prod --logs 5
+Release prod/backend revision 2
+
+NAME                KIND  RESULT     DURATION  EXIT  DETAILS
+backend-smoke-test  Pod   failed     12s       1
+backend-db-test     Job   succeeded  40s       0     active 0, failed 1
+
+Logs of backend-smoke-test-q4v8z (container smoke):
+  connecting to backend:8080
+  GET /healthz returned 500
+```
+
+`tests` shows the test hooks (`helm.sh/hook: test`, and `test-success` from Helm 2) of a revision that
+`helm test` runs. Only Pods and Jobs are listed. For each test:
+
+- RESULT is `succeeded`, `failed`, `running`, `not run`, or `error` when the object cannot be looked up.
+- DURATION runs from the first pod start to the last container end, or to now while the test runs.
+- EXIT is the exit code of the regular containers of the pod: the first non-zero code, else 0. For a Job it
+  is the newest pod, since a Job retries with new pods.
+- DETAILS shows the active and failed pod counts of a Job. A deleted test says `deleted; result from the
+  release record`, and a test that never ran says `not created`.
+
+A test whose object was removed, for example by its delete policy, shows the result Helm recorded for its
+last run. Warning events of the last hour about the test objects and their pods are listed below the
+table. `--logs N` (0 to 1000) adds the last N lines of every started container of the test pods, cleaned
+like the logs of `health`.
+
+The command cannot tell an earlier run from a new one. A test that finished before counts as finished until
+`helm test` replaces its pod.
+
+`--wait` (`-w`) follows a test run that `helm test` started elsewhere. It polls every `--interval` (default
+`2s`) until no test is running or waiting to be run. It prints `[HH:MM:SS +AGE] running` or `finished`, and
+the table at the first poll and whenever the state changes:
+
+```console
+$ helm-debug tests backend -n prod -w --timeout 10m
+[10:02:11 +0s] running
+Release prod/backend revision 3
+
+NAME                KIND  RESULT   DURATION  EXIT  DETAILS
+backend-smoke-test  Pod   running  4s
+
+[10:02:40 +29s] finished
+Release prod/backend revision 3
+
+NAME                KIND  RESULT     DURATION  EXIT  DETAILS
+backend-smoke-test  Pod   succeeded  12s       0
+```
+
+Add `--tail` (it needs `--logs`) to print only the log lines that were not shown before. When `--timeout`
+(default `5m`) passes first, the command prints a line such as `[12:05:00 +5m] timed out after 5m0s, 1 test(s) not finished`
+after a blank line and exits with 2. A `not run` test is waited for too, so start `--wait` after `helm test` has begun. If `helm test`
+never runs, the wait ends at the timeout. With `-o json` or `-o yaml`, `--wait` prints only the final state.
+
+Exit codes: 0 when every test succeeded or none was run (`not run` alone is not a problem), 2 when a test
+failed, is still running or cannot be looked up (or `--wait` timed out), and 1 for errors that stop the
+command, such as an unknown release. `tests` only reads. It never runs a test.
+
+| Flag | Meaning |
+|---|---|
+| `-r, --revision N` | Release revision to inspect (default latest) |
+| `--logs N` | Last N log lines of every started container of the test pods (0 to 1000, default off) |
+| `-w, --wait` | Poll until no test is running or waiting to be run |
+| `--tail` | With `--wait` and `--logs`: print only new log lines |
+| `--timeout D` | With `--wait`: give up after D (default `5m`) and exit with 2 |
+| `--interval D` | With `--wait`: time between polls (default `2s`) |
+
+`--tail` needs both `--wait` and `--logs`, and `--timeout` and `--interval` need `--wait`.
+
+With `-o json` each test is an object with `name`, `kind`, `namespace`, `result`, `phase` (the phase Helm
+recorded), `status`, `durationSeconds`, `exitCode`, `active`, `failed`, `error` and `logs`. The top level
+has `release`, `namespace`, `revision`, `tests`, and `events` and `eventsError` for the warning events.
+Empty fields are left out.
+
+```json
+{
+  "release": "backend",
+  "namespace": "prod",
+  "revision": 2,
+  "tests": [
+    {
+      "name": "backend-smoke-test",
+      "kind": "Pod",
+      "namespace": "prod",
+      "result": "failed",
+      "phase": "Failed",
+      "status": "present",
+      "durationSeconds": 12,
+      "exitCode": 1
+    }
+  ]
+}
+```
 
 ### values
 
@@ -1242,7 +1340,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 |---|---|
 | 0 | No problems (`diff` always exits 0 when it succeeds; `snapshot` exits 0 when it writes the snapshot, even if some parts failed) |
 | 1 | Execution error (no access, release not found, bad flags, snapshot cannot be written, …) |
-| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), a verb Helm needs is denied (`can-i`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
+| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), a test failed, is running or cannot be looked up (`tests`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), a verb Helm needs is denied (`can-i`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
 
@@ -1263,6 +1361,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 | `stuck` | `list` + `get` on secrets (or configmaps) in the namespace, or cluster-wide with `-A` |
 | `lost-found` | `list` on secrets (or configmaps) cluster-wide, `list` on every kind (metadata only) in the namespace, or cluster-wide with `-A`, plus API discovery |
 | `hooks` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the hook Jobs and Pods, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` |
+| `tests` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the test Jobs and Pods, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` |
 | `deprecated` | `get`/`list` on secrets (or configmaps) in the release namespace, API discovery (and `get` on `/version` unless `--target-version` is given) |
 | `audit` | `list` on secrets (or configmaps) in the namespace, or cluster-wide with `-A`, and `get` on the objects of every latest revision |
 | `health` | `get`/`list` on secrets (or configmaps) in the release namespace, `get` on the Deployments and StatefulSets, `list` on pods and events in their namespaces, `get` on `pods/log` with `--logs` or `--all-logs` |

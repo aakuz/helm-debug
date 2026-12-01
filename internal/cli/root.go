@@ -232,6 +232,7 @@ func NewRootCommand(o *Options) *cobra.Command {
 		newDeprecatedCommand(o),
 		newAuditCommand(o),
 		newHooksCommand(o),
+		newTestsCommand(o),
 		newListCommand(o),
 		newValuesCommand(o),
 		newFluxCommand(o),
