@@ -1196,10 +1196,10 @@ logs/
 
 In a snapshot the Normal events come after the warning events, in a `Normal events (last hour):` table with the columns LAST SEEN, OBJECT, REASON, COUNT and MESSAGE, newest first. In `-o json` and `-o yaml` they are a `normalEvents` array (object, reason, message, count and lastSeen), omitted when empty. The warnings stay in `events`. Normal events are cleaned like warnings, and a message longer than 500 characters is cut.
 
-Normal events never change the exit code. `--wait` does not count them as a change either, so they never reprint the table. With `--wait --tail --events all`, each poll prints the events that are new since the previous poll, Warning and Normal, oldest first, in an `Events:` block after the state and the logs. TIME is the last-seen time of the event. An event that happens again, with a later last-seen time, is printed again. A bare count change is not. A poll with only new events prints the state line and the block. In this mode the state table does not repeat the Normal events:
+Normal events never change the exit code. `--wait` does not count them as a change either, so they never reprint the table. With `--wait --tail --events all`, each poll prints the events that are new since the previous poll, Warning and Normal, oldest first, in an `Events:` block after the state and the logs. TIME is the last-seen time of the event. An event that happens again, with a later last-seen time, is printed again. A bare count change is not. A poll with only new events prints the state line and the block. `--tail` works with `--events all` alone, no `--logs` needed. In this mode events are shown only in the `Events:` block, not in the state table, and the first poll's block holds every event of the last hour:
 
 ```console
-$ helm-debug health backend -n prod -w --logs 20 --tail --events all
+$ helm-debug health backend -n prod -w --tail --events all
 ...
 Events:
 TIME      TYPE     OBJECT               REASON     MESSAGE

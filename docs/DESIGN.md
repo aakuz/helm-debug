@@ -217,6 +217,8 @@ not problems. A signature that included them would reprint the table on every po
 With `--wait --tail --events all`, each poll prints the events that are new since the last poll, in an `Events:`
 block. The key of an event is its object, reason, message and last-seen time. An event that happens again gets a
 new time, so it is printed again. A bare count change does not create a new key, so it is not printed.
+`--tail` works with `--events all` alone, without `--logs`. In this mode events are shown only in the `Events:`
+block, never in the state table, and the first poll's block holds every event of the last hour.
 
 `--wait` runs the same snapshot as a single call on every poll and compares it with the previous one
 (`healthSignature`), printing only when it differs. The state is compared as JSON without the events; the

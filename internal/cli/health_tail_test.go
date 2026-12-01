@@ -103,7 +103,7 @@ func TestHealthLogsFlagsValidation(t *testing.T) {
 		{"all-logs too large", []string{"--all-logs", "1001"}, "1000"},
 		{"all-logs negative", []string{"--all-logs", "-1"}, "--all-logs"},
 		{"tail without wait", []string{"--logs", "3", "--tail"}, "--tail requires --wait"},
-		{"tail without a logs flag", []string{"--wait", "--tail"}, "--logs or --all-logs"},
+		{"tail without a logs flag", []string{"--wait", "--tail"}, "--tail requires --logs, --all-logs or --events all"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

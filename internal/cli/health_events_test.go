@@ -511,3 +511,113 @@ func TestHealthEventsListing(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthEventsTailRequiresLogsOrEventsAll(t *testing.T) {
+	t.Parallel()
+	const want = "--tail requires --logs, --all-logs or --events all"
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"default events", []string{"--wait", "--tail"}},
+		{"explicit warning", []string{"--wait", "--tail", "--events", "warning"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			o := NewOptions()
+			o.Out, o.ErrOut, o.Now = &out, &bytes.Buffer{}, func() time.Time { return now }
+			calls := 0
+			o.NewClients = func(*Options) (*Clients, error) {
+				calls++
+				return nil, errors.New("cluster accessed")
+			}
+			cmd := NewRootCommand(o)
+			cmd.SetArgs(append([]string{"health", "web"}, tt.args...))
+			err := cmd.ExecuteContext(context.Background())
+			if err == nil || err.Error() != want {
+				t.Fatalf("want error %q, got %v", want, err)
+			}
+			if calls != 0 {
+				t.Fatalf("the flags must be checked before the cluster is accessed")
+			}
+		})
+	}
+}
+
+// The command of the issue: follow a rollout's events without any pod logs.
+func TestHealthEventsWaitTailAllWithoutLogs(t *testing.T) {
+	t.Parallel()
+	c := recoveringCluster(t)
+	c.rawEvent("w1", "Warning", "Pod", "web-aaa", "BackOff", "Back-off restarting failed container", "2026-10-18T11:55:00Z", 3)
+	c.rawEvent("n1", "Normal", "Deployment", "web", "ScalingReplicaSet", "Scaled up replica set web-5d8f to 3", "2026-10-18T11:50:00Z", 1)
+	r := runWait(t, c, func(n int, cl *Clients) {
+		if n == 1 {
+			createEvent(t, cl, "n2", "Normal", "Pod", "web-aaa", "Pulling", `Pulling image "nginx"`, "2026-10-18T12:00:01Z", 1)
+		}
+	}, "health", "web", "--wait", "--tail", "--events", "all", "--timeout", "4s", "--interval", "2s")
+	wantProblems(t, r.err, true)
+
+	header := []string{"TIME", "TYPE", "OBJECT", "REASON", "MESSAGE"}
+	first := tableText(header,
+		[]string{"11:50:00", "Normal", "Deployment/web", "ScalingReplicaSet", "Scaled up replica set web-5d8f to 3"},
+		[]string{"11:55:00", "Warning", "Pod/web-aaa", "BackOff", "Back-off restarting failed container"},
+	)
+	second := tableText(header, []string{"12:00:01", "Normal", "Pod/web-aaa", "Pulling", `Pulling image "nginx"`})
+
+	blocks := eventsBlocks(r.out)
+	if len(blocks) != 2 {
+		t.Fatalf("want an Events block at the first two polls, got %d:\n%s", len(blocks), r.out)
+	}
+	for i, want := range []string{first, second} {
+		if blocks[i] != want {
+			t.Errorf("Events block of poll %d:\nwant:\n%s\ngot:\n%s", i+1, want, blocks[i])
+		}
+	}
+	// the first poll prints its header line, the state table, then the Events block
+	poll := strings.Index(r.out, "] unhealthy\n")
+	table := strings.Index(r.out, "Release prod/web")
+	events := strings.Index(r.out, "\nEvents:\n")
+	if poll < 0 || table < poll || events < table {
+		t.Errorf("want the poll header, the state table and the Events block in that order:\n%s", r.out)
+	}
+	if got := strings.Count(r.out, "Release prod/web"); got != 1 {
+		t.Errorf("new events alone must not reprint the table: want 1 snapshot, got %d:\n%s", got, r.out)
+	}
+	if len(c.logCalls) != 0 {
+		t.Errorf("no pod logs are read without --logs or --all-logs, got requests %v", c.logCalls)
+	}
+}
+
+// With --tail --events all the Events block is the only place events are shown: the state table
+// carries neither event section, so a warning is not printed twice.
+func TestHealthEventsWaitTailAllTableHasNoEventSections(t *testing.T) {
+	t.Parallel()
+	r := runWait(t, eventsCluster(t), nil,
+		"health", "web", "--wait", "--tail", "--logs", "5", "--events", "all", "--timeout", "4s", "--interval", "2s")
+	wantProblems(t, r.err, true)
+	for _, s := range []string{"Warning events (last hour):", "Normal events (last hour):"} {
+		if strings.Contains(r.out, s) {
+			t.Errorf("the state table must not carry %q with --tail --events all:\n%s", s, r.out)
+		}
+	}
+	if got := strings.Count(r.out, "Back-off restarting failed container"); got != 1 {
+		t.Errorf("the warning must be printed exactly once (in the Events block), got %d:\n%s", got, r.out)
+	}
+	if blocks := eventsBlocks(r.out); len(blocks) == 0 || !strings.Contains(blocks[0], "Back-off restarting failed container") {
+		t.Errorf("the warning belongs to the first Events block:\n%s", r.out)
+	}
+}
+
+func TestHealthEventsWaitTailWarningKeepsWarningSection(t *testing.T) {
+	t.Parallel()
+	r := runWait(t, eventsCluster(t), nil,
+		"health", "web", "--wait", "--tail", "--logs", "5", "--timeout", "4s", "--interval", "2s")
+	wantProblems(t, r.err, true)
+	if got := strings.Count(r.out, "Warning events (last hour):"); got != 1 {
+		t.Errorf("want the Warning events section in the snapshot, got %d:\n%s", got, r.out)
+	}
+	if !strings.Contains(r.out, "Back-off restarting failed container") {
+		t.Errorf("want the warning shown:\n%s", r.out)
+	}
+}

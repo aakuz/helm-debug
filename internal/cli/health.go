@@ -229,7 +229,7 @@ release itself is pending, uninstalling or failed.`,
 		Example: `  helm-debug health backend -n prod
   helm-debug health backend -w --logs 20
   helm-debug health backend -w --logs 50 --all-logs 5 --tail
-  helm-debug health backend -w --logs 20 --tail --events all
+  helm-debug health backend -w --tail --events all
   helm-debug health backend -w --all-logs 20 --fail-on-log 'FATAL|panic:'
   helm-debug health backend -w --all-logs 20 --logs-dir logs/
   helm-debug health backend -o json`,
@@ -246,8 +246,8 @@ release itself is pending, uninstalling or failed.`,
 			if tail && !wait {
 				return fmt.Errorf("--tail requires --wait")
 			}
-			if tail && logLines == 0 && allLogs == 0 {
-				return fmt.Errorf("--tail requires --logs or --all-logs")
+			if tail && logLines == 0 && allLogs == 0 && events != "all" {
+				return fmt.Errorf("--tail requires --logs, --all-logs or --events all")
 			}
 			if events != "warning" && events != "all" {
 				return fmt.Errorf("--events must be warning or all")
@@ -320,7 +320,8 @@ release itself is pending, uninstalling or failed.`,
 // waitHealth polls the release until it is healthy or the timeout passes. In table mode it prints the
 // state at the first poll and again whenever it changes; in json or yaml mode only the final state.
 // With opts.tail, log lines that were already shown are not printed again, and a poll where only the
-// logs changed prints just the new lines.
+// logs changed prints just the new lines. With opts.tail and --events all, every event is printed once, in
+// an Events block after the state; the state table carries no events, and new events alone trigger a print.
 func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts healthOptions) error {
 	start := o.Now()
 	deadline := start.Add(opts.timeout)
@@ -350,9 +351,9 @@ func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts he
 			var newEvents []timedEvent
 			if printed != nil {
 				newEvents = printed.news(res)
-				// The Events block below shows them, so the state table does not repeat the Normal ones.
+				// The Events block below shows them all, so the state table repeats none of them.
 				f := *fresh
-				f.NormalEvents = nil
+				f.Events, f.NormalEvents = nil, nil
 				fresh = &f
 			}
 			if changed || seen != nil && hasLogs(fresh) || len(newEvents) > 0 {
@@ -429,21 +430,34 @@ type timedEvent struct {
 
 // eventMemory holds the events --tail has printed. An event that happens again gets a new time, so the
 // time is part of the key; a bare count change is not new.
-type eventMemory map[string]bool
+type eventMemory map[eventKey]bool
 
-// news returns the events of res not printed before, oldest first, and remembers them.
+type eventKey struct {
+	object, reason, message string
+	lastSeen                int64
+}
+
+// news returns the events of res not printed before, oldest first, and remembers them. Events that are
+// no longer listed are forgotten, so the memory does not grow over a long wait.
 func (m eventMemory) news(res *healthResult) []timedEvent {
 	var out []timedEvent
+	present := map[eventKey]bool{}
 	for _, g := range []struct {
 		typ    string
 		events []healthEvent
 	}{{corev1.EventTypeWarning, res.Events}, {corev1.EventTypeNormal, res.NormalEvents}} {
 		for _, e := range g.events {
-			k := fmt.Sprintf("%s|%s|%s|%d", e.Object, e.Reason, e.Message, e.LastSeen.Unix())
+			k := eventKey{e.Object, e.Reason, e.Message, e.LastSeen.Unix()}
+			present[k] = true
 			if !m[k] {
 				m[k] = true
 				out = append(out, timedEvent{e, g.typ})
 			}
+		}
+	}
+	for k := range m {
+		if !present[k] {
+			delete(m, k)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -811,6 +825,9 @@ func releaseEvents(cmd *cobra.Command, c *Clients, workloads []workloadHealth, p
 		hash, ok := strings.CutPrefix(name, w.Name+"-")
 		return w.Kind == "Deployment" && ok && hash != "" && !strings.Contains(hash, "-")
 	}
+	wanted := func(typ string) bool {
+		return typ == corev1.EventTypeWarning || all && typ == corev1.EventTypeNormal
+	}
 	for ns := range namespaces {
 		list := c.Cluster.ListWarningEvents
 		if all {
@@ -822,7 +839,7 @@ func releaseEvents(cmd *cobra.Command, c *Clients, workloads []workloadHealth, p
 		}
 		for _, it := range items {
 			var ev corev1.Event
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(it.Object, &ev); err != nil || ev.Type != corev1.EventTypeWarning && (!all || ev.Type != corev1.EventTypeNormal) {
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(it.Object, &ev); err != nil || !wanted(ev.Type) {
 				continue
 			}
 			inv := ev.InvolvedObject
@@ -924,15 +941,7 @@ func printHealthState(o *Options, w io.Writer, res *healthResult) {
 	}
 
 	printWarningEvents(o, w, res.Events, res.EventsError)
-	if len(res.NormalEvents) > 0 {
-		fmt.Fprintln(w, "\nNormal events (last hour):")
-		nt := newTable(w)
-		nt.add("LAST SEEN", "OBJECT", "REASON", "COUNT", "MESSAGE")
-		for _, e := range res.NormalEvents {
-			nt.add(formatAge(o.Now().Sub(e.LastSeen)), e.Object, e.Reason, fmt.Sprint(e.Count), e.Message)
-		}
-		nt.flush()
-	}
+	printEventTable(o, w, "Normal events (last hour):", res.NormalEvents, "")
 }
 
 // printWarningEvents prints the warning events table, or the warning that they could not be listed.
@@ -940,15 +949,25 @@ func printWarningEvents(o *Options, w io.Writer, events []healthEvent, eventsErr
 	if eventsErr != "" {
 		fmt.Fprintf(w, "\n%s could not list events: %s\n", o.paint("warning:", yellow), eventsErr)
 	}
-	if len(events) > 0 {
-		fmt.Fprintln(w, "\nWarning events (last hour):")
-		et := newTable(w)
-		et.add("LAST SEEN", "OBJECT", "REASON", "COUNT", "MESSAGE")
-		for _, e := range events {
-			et.add(formatAge(o.Now().Sub(e.LastSeen)), e.Object, o.paint(e.Reason, yellow), fmt.Sprint(e.Count), e.Message)
-		}
-		et.flush()
+	printEventTable(o, w, "Warning events (last hour):", events, yellow)
+}
+
+// printEventTable prints events under title; the reason is painted with reasonColor unless it is empty.
+func printEventTable(o *Options, w io.Writer, title string, events []healthEvent, reasonColor string) {
+	if len(events) == 0 {
+		return
 	}
+	fmt.Fprintf(w, "\n%s\n", title)
+	t := newTable(w)
+	t.add("LAST SEEN", "OBJECT", "REASON", "COUNT", "MESSAGE")
+	for _, e := range events {
+		reason := e.Reason
+		if reasonColor != "" {
+			reason = o.paint(reason, reasonColor)
+		}
+		t.add(formatAge(o.Now().Sub(e.LastSeen)), e.Object, reason, fmt.Sprint(e.Count), e.Message)
+	}
+	t.flush()
 }
 
 // installRank is the position of a kind in Helm's install order.
