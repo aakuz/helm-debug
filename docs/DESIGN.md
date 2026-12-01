@@ -294,7 +294,7 @@ The escaping follows the parsers of the CI, not rules made up for this tool. For
 
 For Azure, `%` is not escaped. The agent decodes `%AZP25` only when the pipeline sets `DECODE_PERCENTS`. Without that setting the escape would show up literally in the message. GitLab has no command syntax, so its section uses plain `ERROR:` lines, and the messages are cleaned but not escaped.
 
-Limitation: the escaping protects the annotation lines only. The normal output printed before them is raw cluster text, cleaned of control characters but not escaped: log lines of `--logs` and `--all-logs`, the Log matches table and pod reasons. The Azure agent looks for `##vso[` anywhere in a line, not only at the start, so a log line that contains it is read as a command. Until issue #79 (sanitize all cluster-derived text) is done, do not print logs of untrusted workloads on Azure Pipelines.
+Limitation: the escaping protects the annotation lines only. The normal output printed before them is raw cluster text, cleaned of control characters but not escaped: log lines of `--logs` and `--all-logs`, the Log matches table and pod reasons. The Azure agent looks for `##vso[` anywhere in a line, not only at the start, so a log line that contains it is read as a command. The GitHub runner trims leading whitespace before looking for `::`, so an indented log line such as `  ::add-mask::x` or `  ::stop-commands::x` is a command too. Until issue #79 (sanitize all cluster-derived text) is done, do not print logs of untrusted workloads on Azure Pipelines or GitHub Actions.
 
 ## Tests
 

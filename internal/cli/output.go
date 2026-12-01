@@ -24,6 +24,11 @@ const (
 	reset  = "\033[0m"
 )
 
+// tableOutput reports whether the default human format is selected.
+func (o *Options) tableOutput() bool {
+	return o.Output == "" || o.Output == "table"
+}
+
 // print renders v as json/yaml, or calls table for the default human format.
 func (o *Options) print(v any, table func(w io.Writer)) error {
 	switch o.Output {

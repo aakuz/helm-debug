@@ -140,16 +140,47 @@ func releaseProblem(status string) bool {
 	return false
 }
 
+// problems is true when there is anything to report. The exit code and the annotations come from the same list.
 func (r *healthResult) problems() bool {
-	if releaseProblem(r.Status) || len(r.LogMatches) > 0 {
-		return true
+	return len(r.problemMessages(0)) > 0
+}
+
+// problemMessages lists what is wrong with the release, one text per problem, for --annotations.
+// timedOut is the --wait timeout that passed with the release still unhealthy, or 0.
+func (r *healthResult) problemMessages(timedOut time.Duration) []string {
+	// Workloads first, then pods, as the tables of the normal output are ordered.
+	var msgs []string
+	if releaseProblem(r.Status) {
+		msgs = append(msgs, fmt.Sprintf("release %s/%s is %s", r.Namespace, r.Release, r.Status))
 	}
 	for _, w := range r.Workloads {
-		if w.Status != healthy || len(w.Pods) > 0 {
-			return true
+		if w.Status != healthy {
+			m := fmt.Sprintf("%s %s/%s is %s", w.Kind, w.Namespace, w.Name, w.Status)
+			if w.Message != "" {
+				m += ": " + w.Message
+			}
+			msgs = append(msgs, m)
 		}
 	}
-	return false
+	for _, w := range r.Workloads {
+		for _, p := range w.Pods {
+			m := fmt.Sprintf("pod %s/%s: %s (", w.Namespace, p.Name, p.Reason)
+			if p.Container != "" {
+				m += "container " + p.Container + ", "
+			}
+			msgs = append(msgs, m+fmt.Sprintf("%d restarts)", p.Restarts))
+		}
+	}
+	if timedOut > 0 {
+		msgs = append(msgs, fmt.Sprintf("timed out after %s waiting for release %s/%s", timedOut, r.Namespace, r.Release))
+	}
+	for _, m := range r.LogMatches {
+		msgs = append(msgs, fmt.Sprintf("log line matched --fail-on-log in pod %s/%s container %s: %s", r.Namespace, m.Pod, m.Container, m.Line))
+	}
+	for i, m := range msgs {
+		msgs[i] = cleanLine(m)
+	}
+	return msgs
 }
 
 // The kinds and readiness rules below mirror the ReadyChecker of helm --wait:
@@ -279,10 +310,10 @@ release itself is pending, uninstalling or failed.`,
 				}
 			}
 			if cmd.Flags().Changed("annotations") {
-				if annotations != "azure" && annotations != "github" && annotations != "gitlab" {
+				if annotationWriters[annotations] == nil {
 					return fmt.Errorf("--annotations must be azure, github or gitlab")
 				}
-				if o.Output != "" && o.Output != "table" {
+				if !o.tableOutput() {
 					return fmt.Errorf("--annotations requires table output")
 				}
 			}
@@ -339,7 +370,7 @@ release itself is pending, uninstalling or failed.`,
 func waitHealth(cmd *cobra.Command, o *Options, c *Clients, name string, opts healthOptions) error {
 	start := o.Now()
 	deadline := start.Add(opts.timeout)
-	table := o.Output == "" || o.Output == "table"
+	table := o.tableOutput()
 	var seen *logMemory
 	if opts.tail {
 		seen = newLogMemory()
