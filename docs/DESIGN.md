@@ -286,6 +286,16 @@ a write leave DIR, and on Windows reserved device names such as `NUL` are refuse
 since the user chose it. Errors name paths relative to DIR. Logs can hold secrets, so directories are created
 with mode 0700 and files with mode 0600, as `snapshot` does.
 
+`--annotations azure|github|gitlab` prints the problems as CI error annotations. They go after the normal output, because they are a summary, and the CI build page shows them next to the job. They are printed only with exit code 2, so a healthy release prints nothing extra. The list of problems is the same one that decides the exit code, built by `problemMessages`.
+
+The flag is table only. JSON and YAML go to stdout, and CI agents read the commands from stdout, so stdout must stay a valid document. An annotation line in it would break the parser, so `--annotations` with `-o json` or `-o yaml` is an error.
+
+The escaping follows the parsers of the CI, not rules made up for this tool. For Azure it is the table of `CommandStringConvertor` in azure-pipelines-agent, which turns `;` `\r` `\n` `]` into `%3B` `%0D` `%0A` `%5D` and reverses them on the agent side. For GitHub it is `escapeData` of actions/toolkit: `%`, `\r` and `\n` become `%25`, `%0D` and `%0A`. A missed character could end the command early or start another one, so the table must match the parser exactly.
+
+For Azure, `%` is not escaped. The agent decodes `%AZP25` only when the pipeline sets `DECODE_PERCENTS`. Without that setting the escape would show up literally in the message. GitLab has no command syntax, so its section uses plain `ERROR:` lines, and the messages are cleaned but not escaped.
+
+Limitation: the escaping protects the annotation lines only. The normal output printed before them is raw cluster text, cleaned of control characters but not escaped: log lines of `--logs` and `--all-logs`, the Log matches table and pod reasons. The Azure agent looks for `##vso[` anywhere in a line, not only at the start, so a log line that contains it is read as a command. Until issue #79 (sanitize all cluster-derived text) is done, do not print logs of untrusted workloads on Azure Pipelines.
+
 ## Tests
 
 `helm test` prints only whether each test passed or failed. The reason is in the log of the test pod, and the

@@ -1207,6 +1207,25 @@ TIME      TYPE     OBJECT               REASON     MESSAGE
 12:00:02  Normal   Pod/backend-7c9d-x2  Pulling    Pulling image "backend:2.1"
 ```
 
+`--annotations azure|github|gitlab` (table output only) prints the problems again as error annotations, so the CI shows them on the job or build page. Without the flag the output does not change. The annotations come after all the normal output, and only when the command exits with code 2. There is one per problem, in this order: the release status, each workload that is not healthy, each pod with problems, the `--wait` timeout, and each `--fail-on-log` match. The exit code does not change.
+
+- `azure` prints `##vso[task.logissue type=error]MESSAGE` for Azure Pipelines.
+- `github` prints `::error title=helm-debug::MESSAGE` for GitHub Actions.
+- `gitlab` has no annotation syntax. It prints a collapsible section `helm_debug_problems` with the header `helm-debug: N problem(s)` and one `ERROR: MESSAGE` line per problem.
+
+Any other value is an error (`--annotations must be azure, github or gitlab`). With `-o json` or `-o yaml` the command fails (`--annotations requires table output`), because CI agents read the commands from stdout, and stdout must stay a valid document.
+
+Every message is cleaned first, like the other output: escape sequences and control characters are removed, so a pod reason or a log line cannot start a new line. Then it is escaped for the CI. The escaping covers the annotation lines only. The normal output before them is not escaped. It still shows log lines (`--logs`, `--all-logs`), the Log matches table and pod reasons as they are. The Azure agent looks for `##vso[` anywhere in a line, so on Azure Pipelines do not print logs of untrusted workloads. See issue #79 (sanitize all cluster-derived text).
+
+```console
+$ helm-debug health backend -n prod -w --timeout 10m --annotations github
+...
+[12:10:00 +10m] timed out after 10m0s, the release is still unhealthy
+::error title=helm-debug::Deployment prod/backend is unhealthy: 1 of 3 available
+::error title=helm-debug::pod prod/backend-aaa: CrashLoopBackOff (container main, 7 restarts)
+::error title=helm-debug::timed out after 10m0s waiting for release prod/backend
+```
+
 ### images
 
 ```console
@@ -1355,7 +1374,7 @@ Colors are enabled only when stdout is a terminal and disabled when `NO_COLOR` i
 |---|---|
 | 0 | No problems (`diff` always exits 0 when it succeeds; `snapshot` exits 0 when it writes the snapshot, even if some parts failed) |
 | 1 | Execution error (no access, release not found, bad flags, snapshot cannot be written, …) |
-| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), a test failed, is running or cannot be looked up (`tests`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), a verb Helm needs is denied (`can-i`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
+| 2 | Problems found: absent or terminating object or broken ownership (`resources`), drift (`drift`), absent or outdated CRDs (`crds`), object not declared by any release (`find`), latest revision failed/pending (`history`, also any release in its timeline), stuck releases (`stuck`), records Helm cannot see (`storage`), lost resources (`lost-found`), removed or deprecated apiVersions (`deprecated`), orphaned hook objects (`hooks`), a test failed, is running or cannot be looked up (`tests`), problem release status, workload not rolled out or problem pods, or `--wait` timed out (`health`; `--annotations` repeats them for CI), absent or unreadable workloads, image mismatches or pods not rolled out (`images`), a webhook fails closed (`webhooks`), a verb Helm needs is denied (`can-i`), HelmRelease not Ready or its latest revision failed/pending or no records, or a source, valuesFrom or dependsOn check fails (`flux status`), Application not Synced/Healthy or a tracked object out of sync, degraded, absent or not tracked (`argo resources`), releases that need cleanup (`audit`), problems found in a chart (`lint`) |
 
 ## RBAC
 
